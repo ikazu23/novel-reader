@@ -2901,6 +2901,10 @@ body.theme-dark .bl-fan button.on{background:#3a3a3a;color:#5cc8c0;}
 .kzia-btn{flex:1;border:1px solid #ddd;background:#fff;color:#555;border-radius:12px;padding:11px 0;font-size:14px;font-family:inherit;cursor:pointer}
 .kzia-btn.main{background:#008080;border-color:#008080;color:#fff;font-weight:600}
 #kzia-row .pl small{margin-left:6px}
+/* よく使う色 */
+.ecp-my{display:flex;flex-direction:column;gap:6px;}
+.ecp-my-t{font-family:'Noto Sans JP',sans-serif;font-size:11px;color:#888;letter-spacing:.05em;}
+.mc-dot{-webkit-touch-callout:none;user-select:none;-webkit-user-select:none;}
 /* ══════ 読み上げ音声の保存 ══════ */
 .ttsc-line{display:flex;align-items:center;justify-content:space-between;gap:10px;font-family:'Noto Sans JP',sans-serif;}
 #ttsc-size{font-size:14px;color:#444;}
@@ -6142,12 +6146,15 @@ async function importParsedEpisodes(parsedRaw){
   let added=0, overwritten=0, skipped=0;
   parsed.forEach(p=>{
     const text = p.text.replace(/\r\n?/g, '\n');
-    const lines = text.split('\n').map(l=>l.trim()).filter(l=>l.length>0);
+    // 空白行・行頭の全角スペース（字下げ）も、txtのとおりに残す（最初と最後の空白行だけ外す）
+    const lines = text.split('\n').map(l=>l.replace(/\s+$/, '').replace(/^[ \t]+/, ''));
+    while(lines.length && !lines[0].trim()) lines.shift();
+    while(lines.length && !lines[lines.length-1].trim()) lines.pop();
     const paras = lines.length > 0
-      ? lines.map(line => ({
+      ? lines.map(line => line.trim() ? ({
           type:'text', text:line,
           align:'left', size:stdFont(), color:state.settings.lastColor
-        }))
+        }) : ({type:'text', text:'', html:'<br>', align:'left', size:stdFont(), color:state.settings.lastColor}))
       : [{type:'text', text:'', html:'<br>', align:'left', size:stdFont(), color:state.settings.lastColor}];
     const pages = [{ paras }];
 
@@ -17664,6 +17671,130 @@ if(typeof openKoMenu === 'function'){
   };
 }
 /* ══════ 原文の下に入れるここまで ══════ */
+
+/* ══════ よく使う色（自分で選んだ色を覚える） ══════ */
+// 「テキストの色」「囲み」で「自分で選ぶ」から選んだ色を、新しい順に8色まで覚えて、色の一覧に並べる。
+// ・テキストの色と囲みの色で共通（state.settings.myColors。設定と一緒にクラウド同期される）
+// ・もとからある色（パレット・囲みの色）と同じ色は覚えない
+// ・長押しで「よく使う色」から外せる
+const MC_MAX = 8;
+function mcNorm(h){ h = String(h || '').trim().toLowerCase(); return /^#[0-9a-f]{6}$/.test(h) ? h : ''; }
+function mcBuiltin(){
+  const s = new Set();
+  try{ (PALETTE || []).forEach(c => { const h = mcNorm(c.hex); if(h) s.add(h); }); }catch(_){}
+  try{ (BOX_COLORS || []).forEach(c => { const h = mcNorm(c); if(h) s.add(h); }); }catch(_){}
+  return s;
+}
+function mcList(){
+  const a = state.settings && Array.isArray(state.settings.myColors) ? state.settings.myColors : [];
+  const seen = new Set(), out = [];
+  a.forEach(x => { const h = mcNorm(x); if(h && !seen.has(h)){ seen.add(h); out.push(h); } });
+  return out.slice(0, MC_MAX);
+}
+function mcSave(list){
+  state.settings.myColors = list.slice(0, MC_MAX);
+  try{ debouncedSaveSettings(); }catch(_){ try{ saveSettings(); }catch(__){} }
+}
+function mcAdd(hex){
+  const h = mcNorm(hex);
+  if(!h || mcBuiltin().has(h)) return;
+  mcSave([h, ...mcList().filter(x => x !== h)]);
+}
+function mcRemove(hex){
+  const h = mcNorm(hex);
+  mcSave(mcList().filter(x => x !== h));
+}
+// 長押し（0.5秒）で外す。長押しのあとのタップは色を選ばない
+function mcLongPress(el, hex, after){
+  let t = 0, fired = false;
+  const start = () => { fired = false; clearTimeout(t); t = setTimeout(() => {
+    fired = true;
+    if(confirm('この色を「よく使う色」から外しますか？')){ mcRemove(hex); try{ after && after(); }catch(_){} }
+  }, 500); };
+  const stop = () => clearTimeout(t);
+  el.addEventListener('touchstart', start, { passive: true });
+  el.addEventListener('touchend', stop); el.addEventListener('touchmove', stop); el.addEventListener('touchcancel', stop);
+  el.addEventListener('mousedown', start); el.addEventListener('mouseup', stop); el.addEventListener('mouseleave', stop);
+  el.addEventListener('contextmenu', e => e.preventDefault());
+  el.addEventListener('click', e => { if(fired){ fired = false; e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+}
+
+// ── テキストの色（編集バーの色ボタンを長押しした一覧） ──
+function mcRenderTextRow(){
+  const popup = document.getElementById('eb-color-popup') || (typeof $ !== 'undefined' && $.eb_color_popup);
+  const dots = document.getElementById('ecp-dots');
+  if(!popup || !dots) return;
+  let box = document.getElementById('ecp-my');
+  if(!box){
+    box = document.createElement('div');
+    box.id = 'ecp-my';
+    box.className = 'ecp-my';
+    dots.insertAdjacentElement('afterend', box);
+  }
+  const list = mcList();
+  box.innerHTML = '';
+  box.style.display = list.length ? '' : 'none';
+  if(!list.length) return;
+  const t = document.createElement('span'); t.className = 'ecp-my-t'; t.textContent = 'よく使う色（長押しで外す）';
+  const row = document.createElement('div'); row.className = 'ecp-dots';
+  const cur = mcNorm(state.settings.lastColor);
+  list.forEach(h => {
+    const d = document.createElement('div');
+    d.className = 'ecp-dot mc-dot' + (h === cur ? ' active' : '');
+    d.style.background = h; d.title = h; d.dataset.hex = h;
+    d.addEventListener('click', e => { e.stopPropagation(); applyColorToPara(h); closeColorPopup(); });
+    mcLongPress(d, h, mcRenderTextRow);
+    row.appendChild(d);
+  });
+  box.appendChild(t); box.appendChild(row);
+}
+if(typeof openColorPopup === 'function'){
+  const _mcOrigOpen = openColorPopup;
+  openColorPopup = function(){
+    try{ mcRenderTextRow(); }catch(e){ console.warn('my colors', e); }
+    return _mcOrigOpen.apply(this, arguments);
+  };
+}
+// 「カスタムカラー」で決めた色を覚える
+document.addEventListener('change', e => {
+  const el = e.target;
+  if(!el || el.type !== 'color') return;
+  if(el.id === 'ecp-custom-input' || el.closest('.bxs-pick')) mcAdd(el.value);
+}, true);
+
+// ── 囲みの色（囲みのシート） ──
+function mcInjectBox(sh){
+  const row = sh && sh.querySelector('.bxs-row');
+  if(!row || row.querySelector('.mc-dot')) return;
+  const pick = row.querySelector('.bxs-pick');
+  const inp = pick && pick.querySelector('input[type=color]');
+  const cur = mcNorm(inp && inp.value);
+  mcList().forEach(h => {
+    const b = document.createElement('button');
+    b.className = 'bxs-dot mc-dot' + (h === cur && !row.querySelector('.bxs-dot.on') ? ' on' : '');
+    b.dataset.c = h; b.style.background = h; b.title = h;
+    mcLongPress(b, h, () => { row.querySelectorAll('.mc-dot').forEach(x => x.remove()); mcInjectBox(sh); });
+    row.insertBefore(b, pick || null);
+  });
+}
+if(typeof boxAsk === 'function'){
+  const _mcOrigBoxAsk = boxAsk;
+  boxAsk = function(){
+    const p = _mcOrigBoxAsk.apply(this, arguments);
+    try{
+      const grid = [...document.querySelectorAll('.bxs-grid')].pop();
+      const sh = grid && grid.parentNode;
+      if(sh){
+        mcInjectBox(sh);
+        const mo = new MutationObserver(() => mcInjectBox(sh));
+        mo.observe(sh, { childList: true });
+        Promise.resolve(p).finally(() => mo.disconnect());
+      }
+    }catch(e){ console.warn('my colors box', e); }
+    return p;
+  };
+}
+/* ══════ よく使う色ここまで ══════ */
 
 function setupDoubleTap(){
   let lastTap=0;
