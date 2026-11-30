@@ -17796,6 +17796,54 @@ if(typeof boxAsk === 'function'){
 }
 /* ══════ よく使う色ここまで ══════ */
 
+/* ══════ 検索の色が本文に残らないように ══════ */
+// 編集画面で検索すると、見つかった文字に <mark class="sh"> を本文の中に入れる。
+// 検索を閉じる前に保存されると、その印ごと本文に保存されて、色が消えなくなっていた。
+// ・保存するとき（本文の文字を読み取るとき）、検索の印を外す
+// ・表示するとき、もう保存されてしまった検索の印を外す（目次・本棚に戻ったときの保存で、本にも反映される）
+// ・完了（編集を終える）・目次や本棚に戻るときは、検索を閉じて色を消してから進む
+// 自分で付けた文字の色などは触らない（検索の印 mark.sh だけ）
+function shStrip(html){
+  if(typeof html !== 'string' || html.indexOf('<mark') === -1) return html;
+  const tmp = document.createElement('div');
+  tmp.innerHTML = html;
+  const ms = tmp.querySelectorAll('mark.sh');
+  if(!ms.length) return html;
+  ms.forEach(m => { const p = m.parentNode; while(m.firstChild) p.insertBefore(m.firstChild, m); p.removeChild(m); });
+  tmp.normalize();
+  return tmp.innerHTML;
+}
+if(typeof stripFuriganaHtml === 'function'){
+  const _shOrigStrip = stripFuriganaHtml;
+  stripFuriganaHtml = function(html){ return _shOrigStrip.call(this, shStrip(html)); };
+}
+if(typeof koStripHtml === 'function'){
+  const _shOrigKoStrip = koStripHtml;
+  koStripHtml = function(html){ return _shOrigKoStrip.call(this, shStrip(html)); };
+}
+if(typeof buildParaEl === 'function'){
+  const _shOrigBuild = buildParaEl;
+  buildParaEl = function(pi, qi, para){
+    try{ if(para && typeof para.html === 'string' && para.html.indexOf('<mark') !== -1) para.html = shStrip(para.html); }catch(_){}
+    return _shOrigBuild.apply(this, arguments);
+  };
+}
+function shCloseIfOpen(){
+  try{
+    if(document.querySelector('mark.sh') || (state.ui && state.ui.search && state.ui.search.open)) closeSearch();
+  }catch(_){}
+}
+if(typeof exitEditMode === 'function'){
+  const _shOrigExit = exitEditMode;
+  exitEditMode = function(){ shCloseIfOpen(); return _shOrigExit.apply(this, arguments); };
+}
+['showToc', 'showLibrary'].forEach(fn => {
+  if(typeof window[fn] !== 'function') return;
+  const orig = window[fn];
+  window[fn] = function(){ shCloseIfOpen(); return orig.apply(this, arguments); };
+});
+/* ══════ 検索の色ここまで ══════ */
+
 function setupDoubleTap(){
   let lastTap=0;
   const vp=$.viewport;
