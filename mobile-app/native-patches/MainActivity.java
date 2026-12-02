@@ -14,7 +14,7 @@ import android.webkit.WebView;
 public class MainActivity extends BridgeActivity implements ModifiedMainActivityForSocialLoginPlugin {
 
   private KzBridge kz;
-  private String kzCode;
+  private String kzCode, kzMpCode, kzGbCode;
   private boolean kzReloaded = false;
 
   @Override
@@ -29,6 +29,8 @@ public class MainActivity extends BridgeActivity implements ModifiedMainActivity
     final WebView wv = getBridge().getWebView();
     kz = new KzBridge(this, wv, true);
     kzCode = KzInject.translator(this);
+    kzMpCode = KzInject.script(this, KzInject.MUNPIA);
+    kzGbCode = KzInject.script(this, KzInject.GENBUN);
     wv.addJavascriptInterface(kz, "kzNative");
     KzInject.updateAsync(this);
     getBridge().addWebViewListener(new WebViewListener() {
@@ -44,6 +46,11 @@ public class MainActivity extends BridgeActivity implements ModifiedMainActivity
             if (!kzReloaded) { kzReloaded = true; view.reload(); }
             return;
           }
+          // ムンピアくん・イカ墨原文（原文をノベルに渡す側）→ イカ墨翻訳 の順に入れる
+          String mp = KzInject.buildFor(MainActivity.this, kz.token, kzMpCode, KzInject.MUNPIA);
+          if (!mp.isEmpty()) view.evaluateJavascript(mp, null);
+          String gb = KzInject.buildFor(MainActivity.this, kz.token, kzGbCode, KzInject.GENBUN);
+          if (!gb.isEmpty()) view.evaluateJavascript(gb, null);
           String js = KzInject.build(MainActivity.this, kz.token, kzCode);
           if (!js.isEmpty()) view.evaluateJavascript(js, null);
         });

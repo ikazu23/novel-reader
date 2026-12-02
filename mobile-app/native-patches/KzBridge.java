@@ -114,6 +114,15 @@ public final class KzBridge {
         });
     }
 
+    /** スクロールの向き（1＝下へ読み進めた、-1＝上へ戻した・画面の下をタップした）→ 下のバーを隠す・出す */
+    public interface ScrollListener { void onDir(int dir); }
+    public volatile ScrollListener scrollListener;
+    @JavascriptInterface public void scroll(String t, final int dir) {
+        if (!ok(t)) return;
+        final ScrollListener l = scrollListener;
+        if (l != null) act.runOnUiThread(() -> l.onDir(dir));
+    }
+
     /** 開く画面から「イカ墨ノベルに戻る」 */
     @JavascriptInterface public void back(String t) {
         if (!ok(t) || isMain) return;
