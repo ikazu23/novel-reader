@@ -36,6 +36,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
@@ -68,6 +69,19 @@ public class KzBrowserActivity extends Activity {
         {"AO3", "https://archiveofourown.org/", "archiveofourown.org"},
         {"Munpia", "https://www.munpia.com/", "munpia.com"},
     };
+
+    /** PC表示（UAがWindows）のときだけ、navigator の端末情報をPCのものにする */
+    private static final String PC_LOOK_JS =
+        "(function(){try{if(!/Windows NT/.test(navigator.userAgent))return;" +
+        "var v=(navigator.userAgent.match(/Chrome\\/(\\d+)/)||[])[1]||'120';" +
+        "var br=[{brand:'Chromium',version:v},{brand:'Google Chrome',version:v},{brand:'Not_A Brand',version:'24'}];" +
+        "var d={brands:br,mobile:false,platform:'Windows'," +
+        "getHighEntropyValues:function(){return Promise.resolve({brands:br,mobile:false,platform:'Windows',platformVersion:'10.0.0',architecture:'x86',bitness:'64',model:'',uaFullVersion:v+'.0.0.0',fullVersionList:br});}," +
+        "toJSON:function(){return {brands:br,mobile:false,platform:'Windows'};}};" +
+        "var P=Navigator.prototype;" +
+        "Object.defineProperty(P,'userAgentData',{get:function(){return d;},configurable:true});" +
+        "Object.defineProperty(P,'platform',{get:function(){return 'Win32';},configurable:true});" +
+        "}catch(e){}})();";
 
     private WebView wv;
     private ProgressBar bar;
@@ -273,6 +287,21 @@ public class KzBrowserActivity extends Activity {
         if (m.find()) chromeVer = m.group(1);
         desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chromeVer + " Safari/537.36";
         s.setUserAgentString(mobileUa);
+        // アプリの中の画面は、ふつう「X-Requested-With: アプリ名」をサイトに送る。
+        // Munpia などはこれを見て「モバイルアプリを使ってください」（400 A002_19019）と断るので、送らないようにする
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(s, new HashSet<String>());
+            }
+        } catch (Exception ignored) { }
+        // PC表示のときは、ページの中から見える端末の情報もPCに合わせる（アプリの中の画面・スマホだと分からないように）
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                Set<String> all = new HashSet<>();
+                all.add("*");
+                WebViewCompat.addDocumentStartJavaScript(wv, PC_LOOK_JS, all);
+            }
+        } catch (Exception ignored) { }
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(wv, true);

@@ -247,6 +247,57 @@
     });
   }
 
+  // ── イカ墨ノベルの画面：イカ墨原文・ムンピアくんの丸いボタンはいらない（ここでは取り出さない）。
+  //    イカ墨翻訳の丸いボタンは、話を読んでいるときだけ出す（本棚・目次では出さない） ──
+  if (KZ_MAIN && location.host === 'ikazu23.github.io' && window.top === window.self) {
+    var novelHide = function () {
+      var inReader = false;
+      try { inReader = typeof state !== 'undefined' && !!(state && state.currentEpisodeId); } catch (e) { }
+      var put = function (hostId, css) {
+        var h = document.getElementById(hostId), r = h && h.shadowRoot;
+        if (!r) return;
+        var st = r.querySelector('#kz-app-novel');
+        if (!st) { st = document.createElement('style'); st.id = 'kz-app-novel'; r.appendChild(st); }
+        if (st.textContent !== css) st.textContent = css;
+      };
+      put('kzsrc-host', '.dock{display:none!important}');
+      put('kzmp-ui', '.b{display:none!important}');
+      put('kztl-host', '.dock{display:none!important}');   // 丸いボタンは出さない。上のバーの「訳」で押す
+      // 上のバー（「한」の左）に「訳」ボタン。イカ墨翻訳が「この話は訳せる」と判断したときだけ出す
+      var th = document.getElementById('kztl-host'), tr = th && th.shadowRoot;
+      var dock = tr && tr.querySelector('.dock'), fab = tr && tr.querySelector('.fab.main');
+      var can = inReader && fab && dock && !dock.hidden && !fab.hidden;
+      var bar = document.getElementById('topbar');
+      var btn = document.getElementById('kz-app-tr');
+      if (!btn && bar) {
+        btn = document.createElement('button');
+        btn.id = 'kz-app-tr';
+        btn.title = '訳す（長押しで翻訳の設定）';
+        btn.style.cssText = 'display:none;align-items:center;justify-content:center;gap:1px;min-width:36px;height:32px;padding:0 6px;border:0;border-radius:9px;background:transparent;color:inherit;font:700 13px/1 inherit;flex-shrink:0;';
+        btn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h9M8.5 3v2M6 5c.5 3 2.5 5.5 5 7M11 5c-.6 3.4-3 6.5-6.5 8"/><path d="M13 21l4-10 4 10M14.5 17.5h5"/></svg><span class="kz-app-tr-l"></span>';
+        var lp = 0, long = false;
+        var trRoot = function () { var h = document.getElementById('kztl-host'); return h && h.shadowRoot; };
+        btn.addEventListener('pointerdown', function () { long = false; clearTimeout(lp); lp = setTimeout(function () { long = true; var r = trRoot(), g = r && r.querySelector('.fab.sub.gear'); if (g) g.click(); }, 600); });
+        btn.addEventListener('pointerup', function () { clearTimeout(lp); });
+        btn.addEventListener('pointercancel', function () { clearTimeout(lp); });
+        btn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+        btn.addEventListener('click', function () { if (long) { long = false; return; } var r = trRoot(), f = r && r.querySelector('.fab.main'); if (f) f.click(); });
+        bar.insertBefore(btn, document.getElementById('topbar-ko') || null);
+      }
+      if (btn) {
+        btn.style.display = can ? 'inline-flex' : 'none';
+        if (can) {
+          var busy = fab.classList.contains('busy'), orig = /原/.test(fab.textContent || '');
+          var l = btn.querySelector('.kz-app-tr-l'), t = busy ? '…' : orig ? '原' : '';
+          if (l.textContent !== t) l.textContent = t;
+          btn.style.color = busy || orig ? '#0b8a8a' : '';
+        }
+      }
+    };
+    novelHide();
+    setInterval(novelHide, 700);
+  }
+
   // イカ墨ノベルの画面からだけ使える：リディ・カカオを開く
   if (KZ_MAIN && location.host === 'ikazu23.github.io' && window.top === window.self) {
     window.kzApp = {
