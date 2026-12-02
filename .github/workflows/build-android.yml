@@ -57,7 +57,7 @@ jobs:
           cp mobile-app/kz/genbun.user.js mobile-app/android/app/src/main/assets/kz/genbun.user.js
           mkdir -p mobile-app/android/app/src/main/res/drawable
           cp mobile-app/native-patches/res/drawable/*.xml mobile-app/android/app/src/main/res/drawable/
-          printf '\ndependencies {\n    implementation "androidx.webkit:webkit:1.11.0"\n}\n' >> mobile-app/android/app/build.gradle
+          printf '\ndependencies {\n    implementation "androidx.webkit:webkit:1.12.1"\n}\n' >> mobile-app/android/app/build.gradle
 
       - name: Decode keystore
         run: echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > mobile-app/android/app/novel-reader.keystore

@@ -287,6 +287,7 @@ public class KzBrowserActivity extends Activity {
         if (m.find()) chromeVer = m.group(1);
         desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chromeVer + " Safari/537.36";
         s.setUserAgentString(mobileUa);
+        setUaMeta(s, false);
         // アプリの中の画面は、ふつう「X-Requested-With: アプリ名」をサイトに送る。
         // Munpia などはこれを見て「モバイルアプリを使ってください」（400 A002_19019）と断るので、送らないようにする
         try {
@@ -453,11 +454,52 @@ public class KzBrowserActivity extends Activity {
 
     /** 見え方（UA）をそのページ用にする。変えたら true */
     private boolean fixUa(String url) {
-        String want = isPc(url) ? desktopUa : mobileUa;
+        boolean pc = isPc(url);
+        String want = pc ? desktopUa : mobileUa;
         WebSettings s = wv.getSettings();
         if (want.equals(s.getUserAgentString())) return false;
         s.setUserAgentString(want);
+        setUaMeta(s, pc);
         return true;
+    }
+
+    /**
+     * サイトに送る「端末の情報」（Sec-CH-UA など）も、見え方に合わせる。
+     * アプリの中の画面は何もしないと「Android WebView・スマホ」と送るので、PC表示にしても
+     * Munpia などに「アプリの中の画面だ」と分かって断られる（400 A002_19019）。
+     * 新しい部品（androidx.webkit 1.12 以降）の機能なので、なければ何もしない（名前で呼んで、ビルドが止まらないようにする）
+     */
+    private void setUaMeta(WebSettings s, boolean pc) {
+        try {
+            if (!WebViewFeature.isFeatureSupported("USER_AGENT_METADATA")) return;
+            String ver = "120.0.0.0";
+            Matcher m = Pattern.compile("Chrome/([\\d.]+)").matcher(mobileUa);
+            if (m.find()) ver = m.group(1);
+            String major = ver.split("\\.")[0];
+            Class<?> bvB = Class.forName("androidx.webkit.UserAgentMetadata$BrandVersion$Builder");
+            java.util.List<Object> brands = new java.util.ArrayList<>();
+            String[][] names = {{"Chromium", major, ver}, {"Google Chrome", major, ver}, {"Not_A Brand", "24", "24.0.0.0"}};
+            for (String[] n : names) {
+                Object b = bvB.getConstructor().newInstance();
+                bvB.getMethod("setBrand", String.class).invoke(b, n[0]);
+                bvB.getMethod("setMajorVersion", String.class).invoke(b, n[1]);
+                bvB.getMethod("setFullVersion", String.class).invoke(b, n[2]);
+                brands.add(bvB.getMethod("build").invoke(b));
+            }
+            Class<?> uaB = Class.forName("androidx.webkit.UserAgentMetadata$Builder");
+            Object u = uaB.getConstructor().newInstance();
+            uaB.getMethod("setBrandVersionList", java.util.List.class).invoke(u, brands);
+            uaB.getMethod("setFullVersion", String.class).invoke(u, ver);
+            uaB.getMethod("setPlatform", String.class).invoke(u, pc ? "Windows" : "Android");
+            uaB.getMethod("setPlatformVersion", String.class).invoke(u, pc ? "10.0.0" : "14.0.0");
+            uaB.getMethod("setArchitecture", String.class).invoke(u, pc ? "x86" : "");
+            uaB.getMethod("setModel", String.class).invoke(u, pc ? "" : "K");
+            uaB.getMethod("setMobile", boolean.class).invoke(u, !pc);
+            try { uaB.getMethod("setBitness", int.class).invoke(u, pc ? 64 : 0); } catch (Exception ignored) { }
+            Object meta = uaB.getMethod("build").invoke(u);
+            Class<?> wsc = Class.forName("androidx.webkit.WebSettingsCompat");
+            wsc.getMethod("setUserAgentMetadata", WebSettings.class, Class.forName("androidx.webkit.UserAgentMetadata")).invoke(null, s, meta);
+        } catch (Throwable ignored) { }
     }
 
     private void go(String url) {
