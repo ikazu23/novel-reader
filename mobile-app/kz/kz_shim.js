@@ -1,33 +1,42 @@
 /* イカ墨ノベル（アプリ版）：イカ墨翻訳を動かすための GM_* の代わり。アプリがページに差し込む */
 (function () {
-  if (window.__kzShim) return;
+  // 1つのページに、イカ墨翻訳（MAIN）とムンピアくんの2つを別々に入れることがあるので、印（GUARD）を分ける
+  var GUARD = '__KZ_GUARD__', KZ_MAIN = __KZ_MAIN__;
+  // 保存の名前の頭（スクリプトごと。イカ墨翻訳は空＝今までどおり）。拡張機能でもスクリプトごとに保存が別なので、それに合わせる
+  var NS = '__KZ_NS__', NSP = NS ? NS + '\u0001' : '', OTHER = /^[a-z]{2}\u0001/;
+  if (window[GUARD]) return;
   var N = window.kzNative;
   if (!N) return;
   var T = '__KZ_TOKEN__';
-  window.__kzShim = true;
-  try { delete window.kzNative; } catch (e) { /* 消せなくても合図がないと使えない */ }
+  window[GUARD] = true;
+  if (KZ_MAIN) window.__kzShim = true;
 
   function parse(s) { if (s === null || s === undefined) return undefined; try { return JSON.parse(s); } catch (e) { return undefined; } }
   function GM_getValue(k, d) {
-    var s = N.get(T, String(k));
+    var s = N.get(T, NSP + String(k));
     if (s === null || s === undefined) return d;
     var v = parse(s);
     return v === undefined ? d : v;
   }
-  function GM_setValue(k, v) { N.set(T, String(k), JSON.stringify(v === undefined ? null : v)); }
-  function GM_deleteValue(k) { N.del(T, String(k)); }
-  function GM_listValues() { return parse(N.list(T)) || []; }
+  function GM_setValue(k, v) { N.set(T, NSP + String(k), JSON.stringify(v === undefined ? null : v)); }
+  function GM_deleteValue(k) { N.del(T, NSP + String(k)); }
+  function GM_listValues() {
+    var all = parse(N.list(T)) || [];
+    return NSP ? all.filter(function (k) { return k.indexOf(NSP) === 0; }).map(function (k) { return k.slice(NSP.length); })
+               : all.filter(function (k) { return !OTHER.test(k); });
+  }
 
   // ── 通信（サイトの外へ） ──
-  var cbs = {}, seq = 0;
+  var cbs = {}, seq = Math.floor(Math.random() * 1e9);   // 2つ入れても番号がぶつからないように
   function b64ToBuf(b) {
     var bin = atob(b || ''), u = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
     return u.buffer;
   }
+  var prevX = window.__kzX;
   window.__kzX = function (id, json) {
     var o = cbs[id];
-    if (!o) return;
+    if (!o) { if (prevX) prevX(id, json); return; }
     delete cbs[id];
     var r = parse(json) || {};
     var rt = o.responseType || '';
@@ -90,8 +99,14 @@
 
   // ── メニュー（拡張機能のメニューの代わり。開く画面の「≡」から出す） ──
   var menu = [];
-  function GM_registerMenuCommand(name, fn) { menu.push({ name: String(name), fn: fn }); return menu.length; }
-  window.__kzMenu = function () {
+  // イカ墨原文・ムンピアくんのメニューも、イカ墨翻訳の「メニュー」に一緒に出す（ページの中の共通の置き場）
+  var GROUP = NS === 'gb' ? 'イカ墨原文' : NS === 'mp' ? 'ムンピア' : 'イカ墨翻訳';
+  function GM_registerMenuCommand(name, fn) {
+    menu.push({ name: String(name), fn: fn });
+    if (!KZ_MAIN) { (window.__kzMenuReg = window.__kzMenuReg || []).push({ group: GROUP, name: String(name), fn: fn }); }
+    return menu.length;
+  }
+  if (KZ_MAIN) window.__kzMenu = function () {
     var old = document.getElementById('kz-app-menu');
     if (old) { old.remove(); return; }
     var ov = document.createElement('div');
@@ -99,23 +114,38 @@
     ov.style.cssText = 'position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,.35);display:flex;align-items:flex-end;justify-content:center;';
     var box = document.createElement('div');
     box.style.cssText = 'background:#fff;color:#222;width:100%;max-width:520px;max-height:70vh;overflow:auto;border-radius:14px 14px 0 0;padding:8px 0 16px;font:14px/1.5 sans-serif;';
-    var h = document.createElement('div');
-    h.textContent = 'イカ墨翻訳のメニュー';
-    h.style.cssText = 'padding:10px 16px;font-weight:bold;color:#11a0a0;';
-    box.appendChild(h);
-    if (!menu.length) {
-      var e = document.createElement('div');
-      e.textContent = 'このページでは、メニューはありません';
-      e.style.cssText = 'padding:10px 16px;color:#888;';
-      box.appendChild(e);
-    }
-    menu.forEach(function (m) {
+    var head = function (t, col) {
+      var h = document.createElement('div');
+      h.textContent = t;
+      h.style.cssText = 'padding:12px 16px 6px;font-weight:bold;color:' + (col || '#11a0a0') + ';';
+      box.appendChild(h);
+    };
+    var item = function (name, fn) {
       var b = document.createElement('button');
-      b.textContent = m.name;
+      b.textContent = name;
       b.style.cssText = 'display:block;width:100%;text-align:left;padding:12px 16px;border:0;border-top:1px solid #eee;background:none;color:#222;font:inherit;';
-      b.onclick = function (ev) { ev.stopPropagation(); ov.remove(); try { m.fn(); } catch (err) { console.warn(err); } };
+      b.onclick = function (ev) { ev.stopPropagation(); ov.remove(); try { fn(); } catch (err) { console.warn(err); } };
       box.appendChild(b);
-    });
+    };
+    head('イカ墨翻訳');
+    menu.forEach(function (m) { item(m.name, m.fn); });
+    // イカ墨原文
+    var gb = window.__kzSrcRoot && window.__kzSrcRoot('gb');
+    var reg = window.__kzMenuReg || [];
+    var gbItems = reg.filter(function (m) { return m.group === 'イカ墨原文'; });
+    if (gb || gbItems.length) {
+      head('イカ墨原文', '#c4613a');
+      if (gb && gb.querySelector('.gear')) item('取り出し・保存・コピーのメニュー', function () { gb.querySelector('.gear').click(); });
+      gbItems.forEach(function (m) { item(m.name, m.fn); });
+    }
+    // ムンピアくん
+    var mp = window.__kzSrcRoot && window.__kzSrcRoot('mp');
+    var mpItems = reg.filter(function (m) { return m.group === 'ムンピア'; });
+    if (mp || mpItems.length) {
+      head('ムンピア', '#2f56d6');
+      if (mp && mp.querySelector('.b')) item('ムンピアのメニュー（コピー・自動読みモードなど）', function () { window.__kzSrcLong && window.__kzSrcLong(); });
+      mpItems.forEach(function (m) { item(m.name, m.fn); });
+    }
     ov.appendChild(box);
     ov.onclick = function () { ov.remove(); };
     box.onclick = function (ev) { ev.stopPropagation(); };
@@ -123,7 +153,7 @@
   };
 
   // ── ファイルの書き出し（アプリの中の画面は、ふつうのダウンロードができないので、アプリが「ダウンロード」フォルダに保存する） ──
-  if (location.host !== 'ikazu23.github.io' && N.save && !HTMLAnchorElement.prototype.__kzDl) {
+  if (KZ_MAIN && location.host !== 'ikazu23.github.io' && N.save && !HTMLAnchorElement.prototype.__kzDl) {
     var origClick = HTMLAnchorElement.prototype.click;
     var saveHref = function (a) {
       var href = a.href || '', name = a.getAttribute('download') || 'download';
@@ -143,8 +173,82 @@
     HTMLAnchorElement.prototype.__kzDl = true;
   }
 
+  // ── 丸い翻訳ボタン（訳・⚙）は、アプリでは上のバーの「訳す」「⚙」で押す。丸いボタンは隠す（メニューで出せる） ──
+  if (KZ_MAIN && location.host !== 'ikazu23.github.io' && window.top === window.self) {
+    var dockRoot = function () { var h = document.getElementById('kztl-host'); return h && h.shadowRoot; };
+    var dockBtn = function (sel) { var r = dockRoot(); return r && r.querySelector(sel); };
+    // イカ墨原文（#kzsrc-host）・ムンピアくん（#kzmp-ui）の丸いボタン
+    var srcRoot = function (which) {
+      var h = document.getElementById(which === 'mp' ? 'kzmp-ui' : 'kzsrc-host');
+      return h && h.shadowRoot;
+    };
+    window.__kzSrcRoot = srcRoot;
+    var hideIn = function (r, css) {
+      if (!r) return;
+      var show = !!GM_getValue('app:showDock', false);
+      var st = r.querySelector('#kz-app-dock');
+      if (!st) { st = document.createElement('style'); st.id = 'kz-app-dock'; r.appendChild(st); }
+      var want = show ? '' : css;
+      if (st.textContent !== want) st.textContent = want;
+    };
+    var applyDock = function () {
+      hideIn(dockRoot(), '.dock{display:none!important}');
+      hideIn(srcRoot('gb'), '.dock{display:none!important}');
+      hideIn(srcRoot('mp'), '.b{display:none!important}');
+      return !!dockRoot();
+    };
+    applyDock();
+    setInterval(applyDock, 1000);   // あとから出てくるボタンも隠す（あるかを見るだけ。軽い）
+    window.__kzTap = function () { var b = dockBtn('.fab.main'); if (b) b.click(); return !!b; };
+    window.__kzGear = function () { var b = dockBtn('.fab.sub.gear'); if (b) b.click(); return !!b; };
+    // 長押し（＝この話の「挿絵あり」の切り替え）
+    window.__kzLong = function () {
+      var b = dockBtn('.fab.main'); if (!b) return false;
+      var o = { bubbles: true, composed: true, pointerId: 1, clientX: 0, clientY: 0 };
+      b.dispatchEvent(new PointerEvent('pointerdown', o));
+      setTimeout(function () { b.dispatchEvent(new PointerEvent('pointerup', o)); b.click(); }, 700);
+      return true;
+    };
+    // 今の状態（ボタンの文字）をバーに出す用
+    window.__kzLabel = function () {
+      var b = dockBtn('.fab.main'); if (!b) return '';
+      if (b.classList.contains('busy')) return 'busy';
+      return /原/.test(b.textContent || '') ? 'orig' : 'tr';
+    };
+    // ── 原文（イカ墨原文の「原」・Munpia ではムンピアくんの「読」）を、下のバーから押す ──
+    var press = function (el, longMs, upOnWindow) {
+      var o = { bubbles: true, composed: true, pointerId: 1, clientX: 0, clientY: 0, isPrimary: true };
+      el.dispatchEvent(new PointerEvent('pointerdown', o));
+      setTimeout(function () { (upOnWindow ? window : el).dispatchEvent(new PointerEvent('pointerup', o)); }, longMs);
+    };
+    window.__kzSrc = function () {
+      var mp = srcRoot('mp'), b = mp && mp.querySelector('.b');
+      if (b) { press(b, 30, false); return 'mp'; }
+      var gb = srcRoot('gb'), m = gb && gb.querySelector('.main');
+      if (m) { press(m, 30, true); return 'gb'; }
+      return '';
+    };
+    window.__kzSrcLong = function () {
+      var mp = srcRoot('mp'), b = mp && mp.querySelector('.b');
+      if (b) { press(b, 700, false); return 'mp'; }
+      var gb = srcRoot('gb'), m = gb && gb.querySelector('.main');
+      if (m) { press(m, 700, true); return 'gb'; }
+      return '';
+    };
+    // 下のバーの表示用：mp＝ムンピアの読みモード、rec＝イカ墨原文が記録中、gb＝イカ墨原文
+    window.__kzSrcState = function () {
+      if (srcRoot('mp') && srcRoot('mp').querySelector('.b')) return 'mp';
+      var gb = srcRoot('gb'), m = gb && gb.querySelector('.main');
+      if (!m) return 'none';
+      return m.classList.contains('rec') ? 'rec' : 'gb';
+    };
+    GM_registerMenuCommand('丸いボタンを出す／隠す（アプリ）', function () {
+      GM_setValue('app:showDock', !GM_getValue('app:showDock', false)); applyDock();
+    });
+  }
+
   // イカ墨ノベルの画面からだけ使える：リディ・カカオを開く
-  if (location.host === 'ikazu23.github.io' && window.top === window.self) {
+  if (KZ_MAIN && location.host === 'ikazu23.github.io' && window.top === window.self) {
     window.kzApp = {
       version: 1,
       openBrowser: function (url) { N.open(T, String(url || '')); }
@@ -164,13 +268,43 @@
     if (!addBtn()) { var tries = 0, tm = setInterval(function () { if (addBtn() || ++tries > 40) clearInterval(tm); }, 500); }
   }
 
+  // ── 下のバーを、読んでいる間は隠す：スクロールの向きと、画面の下の方のタップをアプリに知らせる ──
+  if (KZ_MAIN && location.host !== 'ikazu23.github.io' && window.top === window.self && N.scroll) {
+    var lastY = new WeakMap(), acc = 0, lastDir = 0, lastSent = 0;
+    var posOf = function (t) { return t === document || t === document.documentElement || t === document.body || !t ? (window.scrollY || document.documentElement.scrollTop || 0) : (t.scrollTop || 0); };
+    document.addEventListener('scroll', function (e) {
+      var t = e.target && e.target.nodeType === 1 ? e.target : document;
+      var y = posOf(t), py = lastY.has(t) ? lastY.get(t) : y;
+      lastY.set(t, y);
+      var dy = y - py;
+      if (!dy) return;
+      acc = (acc > 0) === (dy > 0) ? acc + dy : dy;
+      var dir = acc > 24 ? 1 : acc < -16 ? -1 : 0;
+      if (dir && (dir !== lastDir || Date.now() - lastSent > 1500)) { lastDir = dir; lastSent = Date.now(); try { N.scroll(T, dir); } catch (err) { } }
+    }, { capture: true, passive: true });
+    var tx = 0, ty = 0, tt = 0;
+    document.addEventListener('touchstart', function (e) { var p = e.touches && e.touches[0]; if (p) { tx = p.clientX; ty = p.clientY; tt = Date.now(); } }, { capture: true, passive: true });
+    document.addEventListener('touchend', function (e) {
+      var p = e.changedTouches && e.changedTouches[0]; if (!p) return;
+      if (Date.now() - tt < 400 && Math.abs(p.clientX - tx) + Math.abs(p.clientY - ty) < 12 && p.clientY > innerHeight * 0.8) { try { N.scroll(T, -1); } catch (err) { } }
+    }, { capture: true, passive: true });
+  }
+
   var GM_info = { scriptHandler: 'IkasumiApp', version: '1.0', script: { name: 'イカ墨翻訳' } };
   var unsafeWindow = window;
-  try {
-    (function (GM_getValue, GM_setValue, GM_deleteValue, GM_listValues, GM_xmlhttpRequest, GM, GM_setClipboard, GM_registerMenuCommand, GM_info, unsafeWindow) {
+  var runUser = function () {
+    try {
+      (function (GM_getValue, GM_setValue, GM_deleteValue, GM_listValues, GM_xmlhttpRequest, GM, GM_setClipboard, GM_registerMenuCommand, GM_info, unsafeWindow) {
 /*__KZ_TRANSLATOR__*/
-    })(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues, GM_xmlhttpRequest, GM, GM_setClipboard, GM_registerMenuCommand, GM_info, unsafeWindow);
-  } catch (e) {
-    console.error('イカ墨翻訳', e);
+      })(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues, GM_xmlhttpRequest, GM, GM_setClipboard, GM_registerMenuCommand, GM_info, unsafeWindow);
+    } catch (e) {
+      console.error(GROUP, e);
+    }
+  };
+  // いちばん最初（document-start）に入れたときは、<html> ができるのを待ってから動かす（ページのスクリプトより前に動く）
+  if (document.documentElement) runUser();
+  else {
+    var mo = new MutationObserver(function () { if (document.documentElement) { mo.disconnect(); runUser(); } });
+    mo.observe(document, { childList: true });
   }
 })();
