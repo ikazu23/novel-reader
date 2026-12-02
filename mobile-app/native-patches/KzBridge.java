@@ -70,6 +70,40 @@ public final class KzBridge {
         });
     }
 
+    /** ファイルを「ダウンロード」フォルダに保存する（書き出し） */
+    @JavascriptInterface public void save(String t, final String name, final String mime, final String b64) {
+        if (!ok(t)) return;
+        pool.execute(() -> {
+            String msg;
+            try {
+                byte[] data = Base64.decode(b64 == null ? "" : b64, Base64.DEFAULT);
+                String fn = (name == null || name.isEmpty()) ? "download" : name.replaceAll("[\\\\/:*?\"<>|]", "_");
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    android.content.ContentValues cv = new android.content.ContentValues();
+                    cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fn);
+                    cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime == null || mime.isEmpty() ? "application/octet-stream" : mime);
+                    cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS);
+                    android.net.Uri uri = act.getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                    if (uri == null) throw new Exception("保存先を作れません");
+                    try (OutputStream os = act.getContentResolver().openOutputStream(uri)) {
+                        if (os == null) throw new Exception("保存先を開けません");
+                        os.write(data);
+                    }
+                } else {
+                    java.io.File dir = act.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS);
+                    if (dir == null) throw new Exception("保存先がありません");
+                    dir.mkdirs();
+                    try (OutputStream os = new java.io.FileOutputStream(new java.io.File(dir, fn))) { os.write(data); }
+                }
+                msg = "「ダウンロード」に保存しました：" + fn;
+            } catch (Exception e) {
+                msg = "保存できませんでした：" + e.getMessage();
+            }
+            final String m = msg;
+            act.runOnUiThread(() -> android.widget.Toast.makeText(act, m, android.widget.Toast.LENGTH_LONG).show());
+        });
+    }
+
     /** イカ墨ノベルから「リディ・カカオを開く」 */
     @JavascriptInterface public void open(String t, final String url) {
         if (!ok(t) || !isMain) return;

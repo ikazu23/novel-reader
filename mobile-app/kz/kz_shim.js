@@ -122,6 +122,27 @@
     (document.body || document.documentElement).appendChild(ov);
   };
 
+  // ── ファイルの書き出し（アプリの中の画面は、ふつうのダウンロードができないので、アプリが「ダウンロード」フォルダに保存する） ──
+  if (location.host !== 'ikazu23.github.io' && N.save && !HTMLAnchorElement.prototype.__kzDl) {
+    var origClick = HTMLAnchorElement.prototype.click;
+    var saveHref = function (a) {
+      var href = a.href || '', name = a.getAttribute('download') || 'download';
+      fetch(href).then(function (r) { return r.blob(); }).then(function (blob) {
+        var fr = new FileReader();
+        fr.onload = function () {
+          var d = String(fr.result || ''), i = d.indexOf(',');
+          N.save(T, name, blob.type || 'application/octet-stream', i >= 0 ? d.slice(i + 1) : '');
+        };
+        fr.readAsDataURL(blob);
+      }).catch(function (e) { console.warn('kz save', e); });
+    };
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.hasAttribute('download') && /^(blob|data):/.test(this.href || '')) { saveHref(this); return; }
+      return origClick.apply(this, arguments);
+    };
+    HTMLAnchorElement.prototype.__kzDl = true;
+  }
+
   // イカ墨ノベルの画面からだけ使える：リディ・カカオを開く
   if (location.host === 'ikazu23.github.io' && window.top === window.self) {
     window.kzApp = {

@@ -41,6 +41,8 @@ public class KzBrowserActivity extends Activity {
     private KzBridge bridge;
     private String trCode;
     private SharedPreferences prefs;
+    private android.webkit.ValueCallback<Uri[]> fileCb;
+    private static final int FILE_REQ = 7301;
 
     private int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
 
@@ -145,6 +147,22 @@ public class KzBrowserActivity extends Activity {
         });
         wv.setWebChromeClient(new WebChromeClient() {
             @Override
+            public boolean onShowFileChooser(WebView view, android.webkit.ValueCallback<Uri[]> cb, FileChooserParams params) {
+                if (fileCb != null) fileCb.onReceiveValue(null);
+                fileCb = cb;
+                try {
+                    Intent i = params.createIntent();
+                    i.setType("*/*");   // .json が選べない端末があるので、全部のファイルを出す
+                    startActivityForResult(Intent.createChooser(i, "ファイルを選ぶ"), FILE_REQ);
+                } catch (Exception e) {
+                    fileCb = null;
+                    cb.onReceiveValue(null);
+                    return false;
+                }
+                return true;
+            }
+
+            @Override
             public void onProgressChanged(WebView view, int p) {
                 bar.setProgress(p);
                 bar.setVisibility(p >= 100 ? View.INVISIBLE : View.VISIBLE);
@@ -179,6 +197,16 @@ public class KzBrowserActivity extends Activity {
             })
             .setNegativeButton("やめる", null)
             .show();
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != FILE_REQ || fileCb == null) return;
+        Uri[] r = null;
+        if (res == RESULT_OK && data != null && data.getData() != null) r = new Uri[]{ data.getData() };
+        fileCb.onReceiveValue(r);
+        fileCb = null;
     }
 
     @Override
