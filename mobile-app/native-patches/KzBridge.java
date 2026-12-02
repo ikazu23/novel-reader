@@ -1,0 +1,189 @@
+package com.k.ikasumi;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.util.Base64;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * イカ墨翻訳（ユーザースクリプト）が使う GM_* の中身を、アプリ側で用意する。
+ * ・ページの中からは window.kzNative で呼ばれる
+ * ・呼ぶときは毎回「合図（token）」が要る。合図はアプリが差し込むイカ墨翻訳の中にだけあって、
+ *   ほかのスクリプト（サイトの広告など）からは分からない
+ */
+public final class KzBridge {
+    private final Activity act;
+    private final WebView wv;
+    private final KzStore store;
+    final String token;
+    private final boolean isMain;
+    private final Map<Integer, HttpURLConnection> conns = new ConcurrentHashMap<>();
+    private static final ExecutorService pool = Executors.newFixedThreadPool(4);
+
+    public KzBridge(Activity act, WebView wv, boolean isMain) {
+        this.act = act;
+        this.wv = wv;
+        this.isMain = isMain;
+        this.store = KzStore.get(act);
+        byte[] b = new byte[24];
+        new SecureRandom().nextBytes(b);
+        this.token = Base64.encodeToString(b, Base64.NO_WRAP | Base64.URL_SAFE | Base64.NO_PADDING);
+    }
+
+    private boolean ok(String t) { return t != null && token.equals(t); }
+
+    @JavascriptInterface public String get(String t, String k) { return ok(t) ? store.getValue(k) : null; }
+    @JavascriptInterface public boolean set(String t, String k, String v) { return ok(t) && store.setValue(k, v); }
+    @JavascriptInterface public void del(String t, String k) { if (ok(t)) store.deleteValue(k); }
+    @JavascriptInterface public String list(String t) { return ok(t) ? store.listJson() : "[]"; }
+
+    @JavascriptInterface public void clip(String t, final String text) {
+        if (!ok(t)) return;
+        act.runOnUiThread(() -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("text", text));
+            } catch (Exception ignored) { }
+        });
+    }
+
+    /** イカ墨ノベルから「リディ・カカオを開く」 */
+    @JavascriptInterface public void open(String t, final String url) {
+        if (!ok(t) || !isMain) return;
+        act.runOnUiThread(() -> {
+            Intent i = new Intent(act, KzBrowserActivity.class);
+            if (url != null && url.startsWith("http")) i.putExtra("url", url);
+            act.startActivity(i);
+        });
+    }
+
+    /** 開く画面から「イカ墨ノベルに戻る」 */
+    @JavascriptInterface public void back(String t) {
+        if (!ok(t) || isMain) return;
+        act.runOnUiThread(act::finish);
+    }
+
+    @JavascriptInterface public void abort(String t, int id) {
+        if (!ok(t)) return;
+        HttpURLConnection c = conns.remove(id);
+        if (c != null) pool.execute(c::disconnect);
+    }
+
+    @JavascriptInterface public void xhr(String t, final int id, final String json) {
+        if (!ok(t)) return;
+        pool.execute(() -> doXhr(id, json));
+    }
+
+    private void doXhr(int id, String json) {
+        JSONObject res = new JSONObject();
+        HttpURLConnection c = null;
+        try {
+            JSONObject o = new JSONObject(json);
+            String url = o.optString("url", "");
+            if (!url.startsWith("http://") && !url.startsWith("https://")) throw new Exception("bad url");
+            String method = o.optString("method", "GET").toUpperCase();
+            int timeout = o.optInt("timeout", 0);
+            String rt = o.optString("responseType", "");
+            boolean binary = rt.equals("arraybuffer") || rt.equals("blob");
+            c = (HttpURLConnection) new URL(url).openConnection();
+            conns.put(id, c);
+            c.setInstanceFollowRedirects(true);
+            c.setConnectTimeout(timeout > 0 ? timeout : 60000);
+            c.setReadTimeout(timeout > 0 ? timeout : 300000);
+            c.setRequestMethod(method);
+            JSONObject h = o.optJSONObject("headers");
+            boolean hasCookie = false;
+            if (h != null) {
+                Iterator<String> it = h.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    if (k.equalsIgnoreCase("cookie")) hasCookie = true;
+                    c.setRequestProperty(k, h.optString(k));
+                }
+            }
+            if (!o.optBoolean("anonymous", false) && !hasCookie) {
+                try {
+                    String ck = CookieManager.getInstance().getCookie(url);
+                    if (ck != null && !ck.isEmpty()) c.setRequestProperty("Cookie", ck);
+                } catch (Exception ignored) { }
+            }
+            if (o.has("data") && !o.isNull("data") && !method.equals("GET") && !method.equals("HEAD")) {
+                byte[] body = o.optString("data", "").getBytes(StandardCharsets.UTF_8);
+                c.setDoOutput(true);
+                c.setFixedLengthStreamingMode(body.length);
+                try (OutputStream os = c.getOutputStream()) { os.write(body); }
+            }
+            int status = c.getResponseCode();
+            InputStream is = status >= 400 ? c.getErrorStream() : c.getInputStream();
+            byte[] bytes = new byte[0];
+            if (is != null) {
+                try (InputStream in = is) {
+                    ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                    bytes = bo.toByteArray();
+                }
+            }
+            StringBuilder hs = new StringBuilder();
+            for (Map.Entry<String, List<String>> e : c.getHeaderFields().entrySet()) {
+                if (e.getKey() == null) continue;
+                for (String v : e.getValue()) hs.append(e.getKey().toLowerCase()).append(": ").append(v).append("\r\n");
+            }
+            res.put("status", status);
+            res.put("statusText", c.getResponseMessage() == null ? "" : c.getResponseMessage());
+            res.put("finalUrl", c.getURL().toString());
+            res.put("headers", hs.toString());
+            if (binary) {
+                res.put("b64", Base64.encodeToString(bytes, Base64.NO_WRAP));
+                String ct = c.getContentType();
+                res.put("type", ct == null ? "" : ct);
+            } else {
+                Charset cs = StandardCharsets.UTF_8;
+                String ct = c.getContentType();
+                if (ct != null) {
+                    int i = ct.toLowerCase().indexOf("charset=");
+                    if (i >= 0) {
+                        try { cs = Charset.forName(ct.substring(i + 8).replace("\"", "").split(";")[0].trim()); } catch (Exception ignored) { }
+                    }
+                }
+                res.put("text", new String(bytes, cs));
+            }
+        } catch (SocketTimeoutException e) {
+            try { res.put("timeout", true); } catch (Exception ignored) { }
+        } catch (Exception e) {
+            try { res.put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) { }
+        } finally {
+            if (conns.remove(id) == null && c != null && !res.has("status")) {
+                // 途中で止めた（abort）
+                try { res.put("aborted", true); } catch (Exception ignored) { }
+            }
+            if (c != null) try { c.disconnect(); } catch (Exception ignored) { }
+        }
+        final String js = "window.__kzX&&window.__kzX(" + id + "," + JSONObject.quote(res.toString()) + ")";
+        act.runOnUiThread(() -> { try { wv.evaluateJavascript(js, null); } catch (Exception ignored) { } });
+    }
+}

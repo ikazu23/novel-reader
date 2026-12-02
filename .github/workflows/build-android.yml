@@ -45,6 +45,15 @@ jobs:
           cp mobile-app/native-patches/PlaybackPlugin.java mobile-app/android/app/src/main/java/com/k/ikasumi/PlaybackPlugin.java
           python3 mobile-app/native-patches/patch_manifest.py mobile-app/android/app/src/main/AndroidManifest.xml
 
+      - name: Add Ikasumi translator (in-app browser)
+        run: |
+          for f in KzStore KzBridge KzInject KzBrowserActivity; do
+            cp mobile-app/native-patches/$f.java mobile-app/android/app/src/main/java/com/k/ikasumi/$f.java
+          done
+          mkdir -p mobile-app/android/app/src/main/assets/kz
+          cp mobile-app/kz/kz_shim.js mobile-app/android/app/src/main/assets/kz/kz_shim.js
+          cp mobile-app/kz/translator.user.js mobile-app/android/app/src/main/assets/kz/translator.user.js
+
       - name: Decode keystore
         run: echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > mobile-app/android/app/novel-reader.keystore
 

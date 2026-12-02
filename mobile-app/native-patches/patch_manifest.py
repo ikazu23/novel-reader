@@ -23,6 +23,18 @@ service_block = '''
             android:exported="false" />
 '''
 
+browser_block = '''
+        <activity
+            android:name=".KzBrowserActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.NoActionBar"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode"
+            android:windowSoftInputMode="adjustResize" />
+'''
+
+if 'android:name=".KzBrowserActivity"' not in content:
+    content = content.replace('</application>', browser_block + '    </application>')
+
 if 'android:name=".PlaybackService"' not in content:
     content = content.replace('</application>', service_block + '    </application>')
 

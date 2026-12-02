@@ -1,5 +1,9 @@
 {
   "appId": "com.k.ikasumi",
   "appName": "イカ墨ノベル",
-  "webDir": "www"
+  "webDir": "www",
+  "server": {
+    "url": "https://ikazu23.github.io/novel-reader/",
+    "allowNavigation": ["ikazu23.github.io"]
+  }
 }
