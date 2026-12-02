@@ -173,6 +173,20 @@
     HTMLAnchorElement.prototype.__kzDl = true;
   }
 
+  // 丸いボタンの入れ物（#kztl-host など）がページに足された瞬間に隠す（1秒ごとの確認だけだと、一瞬見えてしまう）
+  var watchHosts = function (fn) {
+    var ids = { 'kztl-host': 1, 'kzsrc-host': 1, 'kzmp-ui': 1 };
+    var mo = new MutationObserver(function (muts) {
+      for (var i = 0; i < muts.length; i++) {
+        var a = muts[i].addedNodes;
+        for (var j = 0; j < a.length; j++) if (a[j].id && ids[a[j].id]) { fn(); return; }
+      }
+    });
+    var watchBody = function () { if (document.body) mo.observe(document.body, { childList: true }); else setTimeout(watchBody, 50); };
+    mo.observe(document.documentElement, { childList: true });
+    watchBody();
+  };
+
   // ── 丸い翻訳ボタン（訳・⚙）は、アプリでは上のバーの「訳す」「⚙」で押す。丸いボタンは隠す（メニューで出せる） ──
   if (KZ_MAIN && location.host !== 'ikazu23.github.io' && window.top === window.self) {
     var dockRoot = function () { var h = document.getElementById('kztl-host'); return h && h.shadowRoot; };
@@ -198,7 +212,8 @@
       return !!dockRoot();
     };
     applyDock();
-    setInterval(applyDock, 1000);   // あとから出てくるボタンも隠す（あるかを見るだけ。軽い）
+    watchHosts(applyDock);
+    setInterval(applyDock, 1000);   // 念のため（あるかを見るだけ。軽い）
     window.__kzTap = function () { var b = dockBtn('.fab.main'); if (b) b.click(); return !!b; };
     window.__kzGear = function () { var b = dockBtn('.fab.sub.gear'); if (b) b.click(); return !!b; };
     // 長押し（＝この話の「挿絵あり」の切り替え）
@@ -295,6 +310,7 @@
       }
     };
     novelHide();
+    watchHosts(novelHide);
     setInterval(novelHide, 700);
   }
 

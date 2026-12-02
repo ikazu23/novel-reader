@@ -399,14 +399,15 @@ public class KzBrowserActivity extends Activity {
 
     private void inject(WebView view, String url) {
         if (!KzInject.allowed(url, false)) return;
+        // イカ墨翻訳を先に入れる（丸いボタンを隠すしくみが先に動くので、あとから出るボタンも一瞬も見えない）
+        String tr = KzInject.buildFor(this, bridge.token, trCode, KzInject.TRANSLATOR);
+        if (!tr.isEmpty()) view.evaluateJavascript(tr, null);
         if (KzInject.isMunpia(url)) {
             String mp = KzInject.buildFor(this, bridge.token, mpCode, KzInject.MUNPIA);
             if (!mp.isEmpty()) view.evaluateJavascript(mp, null);   // 最初に入れられなかったときの予備（入っていれば何もしない）
         }
         String gb = KzInject.buildFor(this, bridge.token, gbCode, KzInject.GENBUN);   // イカ墨原文
         if (!gb.isEmpty()) view.evaluateJavascript(gb, null);
-        String tr = KzInject.buildFor(this, bridge.token, trCode, KzInject.TRANSLATOR);
-        if (!tr.isEmpty()) view.evaluateJavascript(tr, null);
     }
 
     // ── サイト ──

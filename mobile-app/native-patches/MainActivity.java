@@ -46,13 +46,13 @@ public class MainActivity extends BridgeActivity implements ModifiedMainActivity
             if (!kzReloaded) { kzReloaded = true; view.reload(); }
             return;
           }
-          // ムンピアくん・イカ墨原文（原文をノベルに渡す側）→ イカ墨翻訳 の順に入れる
+          // イカ墨翻訳（ボタンを隠すしくみ入り）→ ムンピアくん・イカ墨原文（原文をノベルに渡す側）の順に入れる
+          String js = KzInject.build(MainActivity.this, kz.token, kzCode);
+          if (!js.isEmpty()) view.evaluateJavascript(js, null);
           String mp = KzInject.buildFor(MainActivity.this, kz.token, kzMpCode, KzInject.MUNPIA);
           if (!mp.isEmpty()) view.evaluateJavascript(mp, null);
           String gb = KzInject.buildFor(MainActivity.this, kz.token, kzGbCode, KzInject.GENBUN);
           if (!gb.isEmpty()) view.evaluateJavascript(gb, null);
-          String js = KzInject.build(MainActivity.this, kz.token, kzCode);
-          if (!js.isEmpty()) view.evaluateJavascript(js, null);
         });
       }
     });
