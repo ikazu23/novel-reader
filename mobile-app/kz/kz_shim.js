@@ -156,15 +156,33 @@
   // イカ墨ノベルの画面でも同じ（「この話の訳を書き出す」など、ふつうのダウンロードで書き出すもの）
   if (KZ_MAIN && N.save && !HTMLAnchorElement.prototype.__kzDl) {
     var origClick = HTMLAnchorElement.prototype.click;
+    // 少しずつ（2MBずつ）アプリに渡す。大きいファイル（訳の記録など）を一度に渡すとメモリが足りなくて止まるので
+    var b64Of = function (blob) {
+      return new Promise(function (res, rej) {
+        var fr = new FileReader();
+        fr.onload = function () { var d = String(fr.result || ''), i = d.indexOf(','); res(i >= 0 ? d.slice(i + 1) : ''); };
+        fr.onerror = function () { rej(fr.error); };
+        fr.readAsDataURL(blob);
+      });
+    };
     var saveHref = function (a) {
       var href = a.href || '', name = a.getAttribute('download') || 'download';
       fetch(href).then(function (r) { return r.blob(); }).then(function (blob) {
-        var fr = new FileReader();
-        fr.onload = function () {
-          var d = String(fr.result || ''), i = d.indexOf(',');
-          N.save(T, name, blob.type || 'application/octet-stream', i >= 0 ? d.slice(i + 1) : '');
+        var type = blob.type || 'application/octet-stream';
+        if (!N.saveBegin) return b64Of(blob).then(function (b) { N.save(T, name, type, b); });
+        var id = N.saveBegin(T, name, type);
+        if (id < 0) { N.saveEnd(T, -1, false); return; }
+        var CH = 2 * 1024 * 1024, off = 0;
+        var next = function () {
+          if (off >= blob.size) { N.saveEnd(T, id, true); return; }
+          var part = blob.slice(off, off + CH);
+          off += CH;
+          return b64Of(part).then(function (b) {
+            if (!N.saveChunk(T, id, b)) { N.saveEnd(T, id, false); return; }
+            return next();
+          });
         };
-        fr.readAsDataURL(blob);
+        return Promise.resolve(next()).catch(function (e) { console.warn('kz save', e); N.saveEnd(T, id, false); });
       }).catch(function (e) { console.warn('kz save', e); });
     };
     HTMLAnchorElement.prototype.click = function () {

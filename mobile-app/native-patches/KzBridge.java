@@ -97,12 +97,77 @@ public final class KzBridge {
                     try (OutputStream os = new java.io.FileOutputStream(new java.io.File(dir, fn))) { os.write(data); }
                 }
                 msg = "「ダウンロード」に保存しました：" + fn;
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 msg = "保存できませんでした：" + e.getMessage();
             }
             final String m = msg;
             act.runOnUiThread(() -> android.widget.Toast.makeText(act, m, android.widget.Toast.LENGTH_LONG).show());
         });
+    }
+
+    // ── 大きいファイルの書き出し：少しずつ受け取って、そのまま書く（一度に全部受け取るとメモリが足りなくて止まる） ──
+    private final Map<Integer, OutputStream> saveOut = new ConcurrentHashMap<>();
+    private final Map<Integer, String> saveName = new ConcurrentHashMap<>();
+    private final Map<Integer, android.net.Uri> saveUri = new ConcurrentHashMap<>();
+    private final Map<Integer, java.io.File> saveFile = new ConcurrentHashMap<>();
+    private int saveSeq = 0;
+
+    @JavascriptInterface public int saveBegin(String t, String name, String mime) {
+        if (!ok(t)) return -1;
+        try {
+            String fn = (name == null || name.isEmpty()) ? "download" : name.replaceAll("[\\\\/:*?\"<>|]", "_");
+            int id;
+            synchronized (this) { id = ++saveSeq; }
+            OutputStream os;
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                android.content.ContentValues cv = new android.content.ContentValues();
+                cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fn);
+                cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime == null || mime.isEmpty() ? "application/octet-stream" : mime);
+                cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS);
+                android.net.Uri uri = act.getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (uri == null) return -1;
+                os = act.getContentResolver().openOutputStream(uri);
+                if (os == null) return -1;
+                saveUri.put(id, uri);
+            } else {
+                java.io.File dir = act.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS);
+                if (dir == null) return -1;
+                dir.mkdirs();
+                java.io.File f = new java.io.File(dir, fn);
+                os = new java.io.FileOutputStream(f);
+                saveFile.put(id, f);
+            }
+            saveOut.put(id, new java.io.BufferedOutputStream(os, 65536));
+            saveName.put(id, fn);
+            return id;
+        } catch (Throwable e) {
+            KzCrashHook.note("書き出しを始められない: " + e);
+            return -1;
+        }
+    }
+
+    @JavascriptInterface public boolean saveChunk(String t, int id, String b64) {
+        if (!ok(t)) return false;
+        OutputStream os = saveOut.get(id);
+        if (os == null) return false;
+        try { os.write(Base64.decode(b64 == null ? "" : b64, Base64.DEFAULT)); return true; }
+        catch (Throwable e) { KzCrashHook.note("書き出しの途中で失敗: " + e); return false; }
+    }
+
+    @JavascriptInterface public void saveEnd(String t, int id, boolean good) {
+        if (!ok(t)) return;
+        OutputStream os = saveOut.remove(id);
+        String fn = saveName.remove(id);
+        android.net.Uri uri = saveUri.remove(id);
+        java.io.File f = saveFile.remove(id);
+        boolean done = false;
+        try { if (os != null) { os.close(); done = good; } } catch (Throwable ignored) { }
+        if (!done) {
+            try { if (uri != null) act.getContentResolver().delete(uri, null, null); } catch (Throwable ignored) { }
+            try { if (f != null) f.delete(); } catch (Throwable ignored) { }
+        }
+        final String m = done ? "「ダウンロード」に保存しました：" + fn : "保存できませんでした" + (fn != null ? "：" + fn : "");
+        act.runOnUiThread(() -> android.widget.Toast.makeText(act, m, android.widget.Toast.LENGTH_LONG).show());
     }
 
     /** イカ墨ノベルから「リディ・カカオを開く」 */
