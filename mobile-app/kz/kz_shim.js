@@ -179,7 +179,10 @@
     var mo = new MutationObserver(function (muts) {
       for (var i = 0; i < muts.length; i++) {
         var a = muts[i].addedNodes;
-        for (var j = 0; j < a.length; j++) if (a[j].id && ids[a[j].id]) { fn(); return; }
+        for (var j = 0; j < a.length; j++) {
+          if (a[j].id && ids[a[j].id]) { fn(); return; }
+          if (a[j].shadowRoot && a[j].shadowRoot.querySelector('#fab')) { fn(); return; }   // イカ墨翻訳のWT（まんが）ボタン
+        }
       }
     });
     var watchBody = function () { if (document.body) mo.observe(document.body, { childList: true }); else setTimeout(watchBody, 50); };
@@ -205,7 +208,15 @@
       var want = show ? '' : css;
       if (st.textContent !== want) st.textContent = want;
     };
+    // イカ墨翻訳のWT（まんが・ウェブトゥーン）ボタン：id のない入れ物の中の #fab
+    var wtHost = function () {
+      var ch = document.documentElement.children;
+      for (var i = ch.length - 1; i >= 0; i--) { var r = ch[i].shadowRoot; if (r && r.querySelector('#fab[aria-label*="WT"]')) return ch[i]; }
+      return null;
+    };
     var applyDock = function () {
+      var wh = wtHost();
+      if (wh) hideIn(wh.shadowRoot, '#fab{display:none!important}');
       hideIn(dockRoot(), '.dock{display:none!important}');
       hideIn(srcRoot('gb'), '.dock{display:none!important}');
       hideIn(srcRoot('mp'), '.b{display:none!important}');
@@ -214,7 +225,20 @@
     applyDock();
     watchHosts(applyDock);
     setInterval(applyDock, 1000);   // 念のため（あるかを見るだけ。軽い）
-    window.__kzTap = function () { var b = dockBtn('.fab.main'); if (b) b.click(); return !!b; };
+    // 訳す：WT（まんが）のページなら WT のボタン、ふつうは小説のボタン
+    var wtActive = function () { var wh = wtHost(); return wh && wh.style.display !== 'none' ? wh : null; };
+    window.__kzTap = function () {
+      var wh = wtActive();
+      if (wh) {
+        var f = wh.shadowRoot.querySelector('#fab');
+        f.setPointerCapture = function () { };   // 指で押したのと同じにする（作った押し方では、指の追いかけができないので）
+        var o = { bubbles: true, composed: true, pointerId: 1, clientX: 0, clientY: 0, isPrimary: true };
+        f.dispatchEvent(new PointerEvent('pointerdown', o));
+        f.dispatchEvent(new PointerEvent('pointerup', o));
+        return true;
+      }
+      var b = dockBtn('.fab.main'); if (b) b.click(); return !!b;
+    };
     window.__kzGear = function () { var b = dockBtn('.fab.sub.gear'); if (b) b.click(); return !!b; };
     // 長押し（＝この話の「挿絵あり」の切り替え）
     window.__kzLong = function () {
@@ -226,6 +250,8 @@
     };
     // 今の状態（ボタンの文字）をバーに出す用
     window.__kzLabel = function () {
+      var wh = wtActive();
+      if (wh) { var f = wh.shadowRoot.querySelector('#fab'); return f.classList.contains('busy') ? 'busy' : f.classList.contains('on') ? 'orig' : 'tr'; }
       var b = dockBtn('.fab.main'); if (!b) return '';
       if (b.classList.contains('busy')) return 'busy';
       return /原/.test(b.textContent || '') ? 'orig' : 'tr';

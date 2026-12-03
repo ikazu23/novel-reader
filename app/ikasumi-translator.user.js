@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.24
+// @version      10.6.25
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -4861,7 +4861,7 @@ ${body}</main></body></html>`;
   function pageKind() {
     const h = location.hostname;
     if (/(^|\.)comic\.naver\.com$/.test(h)) return 'wt';
-    if (/jjwxc|archiveofourown/.test(h)) return 'novel';
+    if (/jjwxc|archiveofourown|munpia/.test(h)) return 'novel';   // Munpia は本文が canvas の絵（文字）なので、漫画とまちがえない
     // Postype：トップや一覧は表紙の画像が多いので切り替えない。投稿のページだけ、本文の中身で決める
     if (/(^|\.)postype\.com$/.test(h)) {
       const pc = /\/post\//.test(location.pathname) && document.querySelector('#post-content, .post-content');
