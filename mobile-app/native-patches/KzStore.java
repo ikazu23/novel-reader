@@ -78,6 +78,9 @@ public final class KzStore {
         }
     }
 
+    /** 大きすぎて読めなかった値。消えたと思って上書きされないように、書き込みも止める（記録が消えないように） */
+    private final java.util.Set<String> broken = new java.util.HashSet<>();
+
     public synchronized String getValue(String key) {
         if (key == null) return null;
         String c = cache.get(key);
@@ -85,15 +88,23 @@ public final class KzStore {
         String n = files.get(key);
         if (n == null) return null;
         File f = new File(dir, n);
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
-            r.readLine(); // キーの行
-            StringBuilder sb = new StringBuilder();
-            char[] buf = new char[16384];
-            int len;
-            while ((len = r.read(buf)) > 0) sb.append(buf, 0, len);
-            String v = sb.toString();
+        try (FileInputStream in = new FileInputStream(f)) {
+            long len = f.length();
+            if (len > Integer.MAX_VALUE - 16) throw new OutOfMemoryError("too big");
+            byte[] b = new byte[(int) len];
+            int off = 0, r;
+            while (off < b.length && (r = in.read(b, off, b.length - off)) > 0) off += r;
+            int nl = 0;
+            while (nl < off && b[nl] != '\n') nl++;
+            String v = nl + 1 <= off ? new String(b, nl + 1, off - nl - 1, StandardCharsets.UTF_8) : "";
+            b = null;
             if (v.length() <= CACHE_MAX_LEN) cache.put(key, v);
+            broken.remove(key);
             return v;
+        } catch (OutOfMemoryError e) {
+            broken.add(key);
+            KzCrashHook.note("大きすぎて読めない記録: " + key + " (" + f.length() / 1024 + "KB)");
+            return null;
         } catch (Exception e) {
             return null;
         }
@@ -101,6 +112,7 @@ public final class KzStore {
 
     public synchronized boolean setValue(String key, String json) {
         if (key == null) return false;
+        if (broken.contains(key)) return false;   // 読めなかった記録は上書きしない
         if (json == null) json = "null";
         String n = files.containsKey(key) ? files.get(key) : nameOf(key);
         File tmp = new File(dir, n + ".tmp");

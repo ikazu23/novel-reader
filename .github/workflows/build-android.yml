@@ -47,7 +47,7 @@ jobs:
 
       - name: Add Ikasumi translator (in-app browser)
         run: |
-          for f in KzStore KzBridge KzInject KzBrowserActivity; do
+          for f in KzStore KzBridge KzInject KzBrowserActivity KzCrash KzCrashHook; do
             cp mobile-app/native-patches/$f.java mobile-app/android/app/src/main/java/com/k/ikasumi/$f.java
           done
           mkdir -p mobile-app/android/app/src/main/assets/kz

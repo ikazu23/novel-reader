@@ -32,6 +32,10 @@ browser_block = '''
             android:windowSoftInputMode="adjustResize" />
 '''
 
+# 大きい本・訳の記録を扱うので、使えるメモリを増やす
+if 'android:largeHeap' not in content:
+    content = content.replace('<application', '<application android:largeHeap="true"', 1)
+
 if 'android:name=".KzBrowserActivity"' not in content:
     content = content.replace('</application>', browser_block + '    </application>')
 

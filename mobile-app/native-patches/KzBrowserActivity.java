@@ -353,6 +353,18 @@ public class KzBrowserActivity extends Activity {
                 return true;
             }
 
+            // 画面の中身（WebView）が落ちたとき：アプリごと止まらないように、記録してこの画面を閉じる
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                boolean crashed = false;
+                try { crashed = detail != null && detail.didCrash(); } catch (Throwable ignored) { }
+                KzCrash.write(KzBrowserActivity.this, "[サイトの画面が落ちた] " + (crashed ? "中でエラー" : "メモリ不足でAndroidに止められた") + "  " + view.getUrl());
+                try { ((ViewGroup) view.getParent()).removeView(view); view.destroy(); } catch (Throwable ignored) { }
+                wv = null;
+                finish();
+                return true;
+            }
+
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);

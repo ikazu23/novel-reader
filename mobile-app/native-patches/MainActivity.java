@@ -16,12 +16,15 @@ public class MainActivity extends BridgeActivity implements ModifiedMainActivity
   private KzBridge kz;
   private String kzCode, kzMpCode, kzGbCode;
   private boolean kzReloaded = false;
+  private static long lastGone = 0;
 
   @Override
   public void onCreate(Bundle savedInstanceState) {
+    KzCrash.install(this);
     registerPlugin(PlaybackPlugin.class);
     super.onCreate(savedInstanceState);
     try { setupKz(); } catch (Exception ignored) { }
+    KzCrash.showIfAny(this);
   }
 
   /** イカ墨翻訳をアプリの中のイカ墨ノベルにも入れる（訳した話の受け取り・アプリの中での翻訳） */
@@ -34,6 +37,19 @@ public class MainActivity extends BridgeActivity implements ModifiedMainActivity
     wv.addJavascriptInterface(kz, "kzNative");
     KzInject.updateAsync(this);
     getBridge().addWebViewListener(new WebViewListener() {
+      // 画面の中身（WebView）が落ちたとき：アプリごと止まらないように、記録して開き直す
+      @Override
+      public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+        boolean crashed = false;
+        try { crashed = detail != null && detail.didCrash(); } catch (Throwable ignored) { }
+        KzCrash.write(MainActivity.this, "[イカ墨ノベルの画面が落ちた] " + (crashed ? "中でエラー" : "メモリ不足でAndroidに止められた"));
+        long now = System.currentTimeMillis();
+        final boolean again = now - lastGone < 60000;   // 1分以内に2回目なら、開き直しをくり返さない
+        lastGone = now;
+        runOnUiThread(() -> { try { if (again) finish(); else recreate(); } catch (Throwable ignored) { } });
+        return true;
+      }
+
       @Override
       public void onPageLoaded(WebView view) {
         final String url = view.getUrl();

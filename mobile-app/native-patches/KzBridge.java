@@ -55,10 +55,11 @@ public final class KzBridge {
 
     private boolean ok(String t) { return t != null && token.equals(t); }
 
-    @JavascriptInterface public String get(String t, String k) { return ok(t) ? store.getValue(k) : null; }
-    @JavascriptInterface public boolean set(String t, String k, String v) { return ok(t) && store.setValue(k, v); }
+    // ここで止まるとアプリごと落ちるので、どんなエラーも外に出さない
+    @JavascriptInterface public String get(String t, String k) { try { return ok(t) ? store.getValue(k) : null; } catch (Throwable e) { return null; } }
+    @JavascriptInterface public boolean set(String t, String k, String v) { try { return ok(t) && store.setValue(k, v); } catch (Throwable e) { KzCrashHook.note("保存できない: " + k + " " + e); return false; } }
     @JavascriptInterface public void del(String t, String k) { if (ok(t)) store.deleteValue(k); }
-    @JavascriptInterface public String list(String t) { return ok(t) ? store.listJson() : "[]"; }
+    @JavascriptInterface public String list(String t) { try { return ok(t) ? store.listJson() : "[]"; } catch (Throwable e) { return "[]"; } }
 
     @JavascriptInterface public void clip(String t, final String text) {
         if (!ok(t)) return;

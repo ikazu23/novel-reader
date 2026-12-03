@@ -153,7 +153,8 @@
   };
 
   // ── ファイルの書き出し（アプリの中の画面は、ふつうのダウンロードができないので、アプリが「ダウンロード」フォルダに保存する） ──
-  if (KZ_MAIN && location.host !== 'ikazu23.github.io' && N.save && !HTMLAnchorElement.prototype.__kzDl) {
+  // イカ墨ノベルの画面でも同じ（「この話の訳を書き出す」など、ふつうのダウンロードで書き出すもの）
+  if (KZ_MAIN && N.save && !HTMLAnchorElement.prototype.__kzDl) {
     var origClick = HTMLAnchorElement.prototype.click;
     var saveHref = function (a) {
       var href = a.href || '', name = a.getAttribute('download') || 'download';
