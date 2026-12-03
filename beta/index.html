@@ -2902,6 +2902,59 @@ body.theme-dark .bl-fan button.on{background:#3a3a3a;color:#5cc8c0;}
 .ecp-my{display:flex;flex-direction:column;gap:6px;}
 .ecp-my-t{font-family:'Noto Sans JP',sans-serif;font-size:11px;color:#888;letter-spacing:.05em;}
 .mc-dot{-webkit-touch-callout:none;user-select:none;-webkit-user-select:none;}
+/* マーカー（文字を選んだときに下に出る色のバー） */
+#kzm-bar{position:fixed;left:50%;bottom:calc(var(--bot-h,0px) + 16px + env(safe-area-inset-bottom,0px));transform:translate(-50%,24px);opacity:0;pointer-events:none;z-index:9500;display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:999px;background:var(--bg,#fff);color:var(--ink,#333);box-shadow:0 4px 18px rgba(0,0,0,.18);transition:opacity .15s,transform .15s;-webkit-user-select:none;user-select:none}
+#kzm-bar.show{opacity:1;pointer-events:auto;transform:translate(-50%,0)}
+#kzm-bar button{border:0;background:none;padding:0;cursor:pointer;color:inherit;font:inherit}
+#kzm-bar .kzm-dot{width:28px;height:28px;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(0,0,0,.12)}
+#kzm-bar .kzm-dot.on{box-shadow:0 0 0 2px var(--bg,#fff),0 0 0 4px currentColor}
+#kzm-bar .kzm-del,#kzm-bar .kzm-memo,#kzm-bar .kzm-list{display:none;width:30px;height:30px;align-items:center;justify-content:center;opacity:.75}
+#kzm-bar.edit .kzm-del,#kzm-bar.tap .kzm-memo,#kzm-bar.tap .kzm-list{display:flex}
+#kzm-bar.tap{gap:7px}
+#kzm-bar .kzm-x{width:26px;height:26px;opacity:.5;font-size:14px}
+/* マーカーの色の層（本文の後ろ・ページの中。段落の中には入れない） */
+#viewport .kzm-layer{position:absolute;left:0;top:0;width:0;height:0;z-index:-1;pointer-events:none;-webkit-user-select:none;user-select:none}
+#viewport .kzm-pc{position:absolute;pointer-events:none;transform-origin:50% 50%;border-radius:3px 7px 4px 8px / 6px 4px 7px 3px}
+#viewport .kzm-pc.kzm-half{border-radius:2px 6px 3px 7px / 4px 3px 5px 2px}
+#viewport .kzm-pc.kzm-kasure{border-radius:1px 3px 2px 4px;filter:url(#kzm-rough)}
+body.theme-dark #viewport .kzm-layer{opacity:.62}
+/* 設定「マーカーの見た目」の見本 */
+#kzm-style-row .pr{flex-wrap:wrap}
+#kzm-style-row .ob{display:inline-flex;align-items:center;gap:4px}
+.kzm-sw{display:inline-block;padding:0 3px;line-height:1.3;border-radius:3px 6px 3px 6px;font-family:var(--font-body)}
+.kzm-sw-pen{background:linear-gradient(180deg,rgba(255,220,50,.5),rgba(255,220,50,.75) 20%,rgba(255,220,50,.6) 50%,rgba(255,220,50,.78) 80%,rgba(255,220,50,.5))}
+.kzm-sw-half{background:linear-gradient(180deg,transparent 52%,rgba(255,220,50,.7) 52%,rgba(255,220,50,.7) 96%,transparent 96%)}
+.kzm-sw-kasure{background:repeating-linear-gradient(180deg,rgba(255,220,50,.8) 0 2px,rgba(255,220,50,.45) 2px 3px);clip-path:polygon(3% 8%,100% 0,97% 92%,0 100%)}
+.kzm-sw-flat{background:rgba(255,226,64,.55);border-radius:0}
+/* マーカーのメモの印・一覧から飛んだときに光らせる */
+#viewport .kzm-note{position:absolute;width:7px;height:7px;border-radius:50%;margin-left:1px;box-shadow:0 0 0 1.5px var(--bg,#fff);pointer-events:none}
+#viewport .kzm-flash-layer{position:absolute;left:0;top:0;width:0;height:0;z-index:5;pointer-events:none}
+#viewport .kzm-flash{position:absolute;border-radius:6px;box-shadow:0 0 0 2px rgba(0,128,128,.55);animation:kzmFlash 1.6s ease-out forwards}
+@keyframes kzmFlash{0%{opacity:0}15%{opacity:1}70%{opacity:1}100%{opacity:0}}
+/* マーカー一覧 */
+#kzm-list{position:fixed;inset:0;z-index:650;display:none;flex-direction:column;background:var(--bg,#fff);color:var(--ink,#1a1208);font-family:'Noto Sans JP',sans-serif}
+#kzm-list.show{display:flex}
+#kzm-list .kzl-bar{display:flex;align-items:center;gap:6px;height:52px;padding:0 8px;padding-top:env(safe-area-inset-top,0px);box-sizing:content-box;border-bottom:1px solid var(--border,#e8e8e8);flex:none}
+#kzm-list button{border:0;background:none;color:inherit;font:inherit;cursor:pointer}
+#kzm-list .kzl-back{width:40px;height:40px;display:flex;align-items:center;justify-content:center}
+#kzm-list .kzl-title{font-size:16px;font-weight:600}
+#kzm-list .kzl-count{font-size:12px;opacity:.55}
+#kzm-list .kzl-filter{display:flex;gap:8px;padding:10px 16px;overflow-x:auto;flex:none}
+#kzm-list .kzl-filter:empty{display:none}
+#kzm-list .kzl-f{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border-radius:999px;font-size:12px;box-shadow:inset 0 0 0 1px rgba(128,128,128,.3);white-space:nowrap}
+#kzm-list .kzl-f.on{box-shadow:inset 0 0 0 1.5px #008080;color:#008080;font-weight:600}
+#kzm-list .kzl-f i{width:12px;height:12px;border-radius:50%;display:inline-block}
+#kzm-list .kzl-body{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:0 0 calc(24px + env(safe-area-inset-bottom,0px))}
+#kzm-list .kzl-ep{font-size:12px;opacity:.55;padding:14px 18px 6px}
+#kzm-list .kzl-item{position:relative;margin:0 14px 8px;padding:10px 40px 10px 14px;border-radius:10px;background:rgba(128,128,128,.07);cursor:pointer}
+#kzm-list .kzl-item::before{content:'';position:absolute;left:0;top:8px;bottom:8px;width:4px;border-radius:2px;background:var(--kzl-c)}
+#kzm-list .kzl-q{font-family:var(--font-body);font-size:14px;line-height:1.7;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
+#kzm-list .kzl-n{margin-top:4px;font-size:12px;line-height:1.6;opacity:.75;white-space:pre-wrap;word-break:break-all}
+#kzm-list .kzl-n::before{content:'✎ ';opacity:.7}
+#kzm-list .kzl-item.lost{opacity:.5}
+#kzm-list .kzl-lost{margin-top:4px;font-size:11px;color:#c54040}
+#kzm-list .kzl-memo-btn{position:absolute;right:6px;top:6px;width:30px;height:30px;display:flex;align-items:center;justify-content:center;opacity:.5}
+#kzm-list .kzl-empty{text-align:center;opacity:.55;padding:60px 20px;line-height:2;font-size:14px}
 /* ══════ 読み上げ音声の保存 ══════ */
 .ttsc-line{display:flex;align-items:center;justify-content:space-between;gap:10px;font-family:'Noto Sans JP',sans-serif;}
 #ttsc-size{font-size:14px;color:#444;}
@@ -15602,7 +15655,7 @@ function uxPanelSetup(){
     const sm = (el.querySelector('summary') || {}).textContent || '';
     if(el.id === 'ko-panel-row' || el.id === 'fs-scope-row' || el.id === 'fs-std-row' || /行間|段落の余白|本文の幅|文字サイズ|フォント/.test(t)) return 'text';
     if(/読み上げ/.test(t) || /読み方/.test(sm)) return 'tts';
-    if(/背景/.test(t)) return 'look';
+    if(/背景|マーカー/.test(t)) return 'look';
     return 'etc';
   };
   [...body.children].forEach(el => { el.dataset.uxT = kind(el); });
@@ -16083,6 +16136,12 @@ function gdMergeNovel(l, r, keepEpId){
   if(Object.keys(del).length) m.delEps = del; else delete m.delEps;
   // 韓国語メモの訳・メモは、両方を合わせる（同じ段落は新しいほうの本のもの）
   ['koTr', 'koNotes', 'koSense', 'kzDel', 'koTrAuto'].forEach(f => { if(l[f] || r[f]) m[f] = Object.assign({}, other[f] || {}, base[f] || {}); });
+  // マーカーは1つずつ、新しく変えたほう（消した印も含む）を使う
+  if(l.kzMarks || r.kzMarks){
+    const a = l.kzMarks || {}, b = r.kzMarks || {}, mk = {};
+    new Set([...Object.keys(a), ...Object.keys(b)]).forEach(k => { const x = a[k], y = b[k]; mk[k] = !x ? y : !y ? x : ((y.at || 0) > (x.at || 0) ? y : x); });
+    m.kzMarks = mk;
+  }
   if(m.lastReadId && !m.episodes.some(e => e.id === m.lastReadId)) m.lastReadId = (other.lastReadId && m.episodes.some(e => e.id === other.lastReadId)) ? other.lastReadId : null;
   m.updatedAt = gdMax(l.updatedAt, r.updatedAt);
   if(l.rv || r.rv) m.rv = gdMax(l.rv, r.rv);
@@ -16420,7 +16479,7 @@ if(typeof addWorkToLibrary === 'function'){
 // 中身が空っぽの「無題の小説」か（書いた文字・挿絵・表紙・作者・訳が何もない）
 function gdIsBlank(n){
   if(!n || (n.title || '無題の小説') !== '無題の小説' || n.author || n.cover || n.ext || n.shared || n.publish || n.trial) return false;
-  if(['koTr', 'koNotes', 'koSense'].some(f => n[f] && Object.keys(n[f]).length)) return false;
+  if(['koTr', 'koNotes', 'koSense', 'kzMarks'].some(f => n[f] && Object.keys(n[f]).length)) return false;
   const eps = n.episodes || [];
   if(eps.length > 1) return false;
   return eps.every(e => !e.charCount && !e.kzImport && (e.pages || []).every(pg => (pg.paras || []).every(pa =>
@@ -17205,7 +17264,7 @@ function perfHash(str){ let h = 5381; for(let i = 0; i < str.length; i++) h = ((
 function perfBookSig(n){
   const parts = [n.title || '', n.author || '', String((n.cover || '').length), String((n.episodes || []).length)];
   (n.episodes || []).forEach(e => parts.push(e.id + '|' + (typeof gdEpVer === 'function' ? gdEpVer(e) : (e.date || '')) + '|' + (e.charCount || 0) + '|' + (e.title || '') + '|' + (e.number != null ? e.number : '')));
-  ['koTr', 'koNotes', 'koSense'].forEach(f => {
+  ['koTr', 'koNotes', 'koSense', 'kzMarks'].forEach(f => {
     const o = n[f]; if(!o) return;
     let len = 0, cnt = 0;
     for(const k in o){ cnt++; const v = o[k]; len += typeof v === 'string' ? v.length : JSON.stringify(v || '').length; }
@@ -17789,6 +17848,649 @@ if(typeof boxAsk === 'function'){
   };
 }
 /* ══════ よく使う色ここまで ══════ */
+
+/* ══════ 検索の色が本文に残らないように ══════ */
+// 編集画面で検索すると、見つかった文字に <mark class="sh"> を本文の中に入れる。
+// 検索を閉じる前に保存されると、その印ごと本文に保存されて、色が消えなくなっていた。
+// ・保存するとき（本文の文字を読み取るとき）、検索の印を外す
+// ・表示するとき、もう保存されてしまった検索の印を外す（目次・本棚に戻ったときの保存で、本にも反映される）
+// ・完了（編集を終える）・目次や本棚に戻るときは、検索を閉じて色を消してから進む
+// 自分で付けた文字の色などは触らない（検索の印 mark.sh だけ）
+function shStrip(html){
+  if(typeof html !== 'string' || html.indexOf('<mark') === -1) return html;
+  const tmp = document.createElement('div');
+  tmp.innerHTML = html;
+  const ms = tmp.querySelectorAll('mark.sh');
+  if(!ms.length) return html;
+  ms.forEach(m => { const p = m.parentNode; while(m.firstChild) p.insertBefore(m.firstChild, m); p.removeChild(m); });
+  tmp.normalize();
+  return tmp.innerHTML;
+}
+if(typeof stripFuriganaHtml === 'function'){
+  const _shOrigStrip = stripFuriganaHtml;
+  stripFuriganaHtml = function(html){ return _shOrigStrip.call(this, shStrip(html)); };
+}
+if(typeof koStripHtml === 'function'){
+  const _shOrigKoStrip = koStripHtml;
+  koStripHtml = function(html){ return _shOrigKoStrip.call(this, shStrip(html)); };
+}
+if(typeof buildParaEl === 'function'){
+  const _shOrigBuild = buildParaEl;
+  buildParaEl = function(pi, qi, para){
+    try{ if(para && typeof para.html === 'string' && para.html.indexOf('<mark') !== -1) para.html = shStrip(para.html); }catch(_){}
+    return _shOrigBuild.apply(this, arguments);
+  };
+}
+function shCloseIfOpen(){
+  try{
+    if(document.querySelector('mark.sh') || (state.ui && state.ui.search && state.ui.search.open)) closeSearch();
+  }catch(_){}
+}
+if(typeof exitEditMode === 'function'){
+  const _shOrigExit = exitEditMode;
+  exitEditMode = function(){ shCloseIfOpen(); return _shOrigExit.apply(this, arguments); };
+}
+['showToc', 'showLibrary'].forEach(fn => {
+  if(typeof window[fn] !== 'function') return;
+  const orig = window[fn];
+  window[fn] = function(){ shCloseIfOpen(); return orig.apply(this, arguments); };
+});
+/* ══════ 検索の色ここまで ══════ */
+
+/* ══════ マーカー（読書画面で文字に色を引く） ══════ */
+// 本文（段落のHTML）は一切書きかえない。「どの話の・どの段落の・どの文字に・何色」を本ごとに別に覚えて（novel.kzMarks）、
+// 表示するときに、本文の後ろに色の層（.kzm-layer：ページの中・段落の外）を敷いて描くだけ（ベタは CSS Custom Highlight API）。
+// ・見た目は設定「マーカーの見た目」で選ぶ（state.settings.markStyle：pen ペン／half 下半分／kasure かすれ／flat ベタ）
+// ・編集画面では出さない（編集・保存・焼き付きに関わらない）
+// ・本文が変わって同じ文字が見つからなくなったマーカーは、表示しないだけ（本文は壊れない）
+// ・文字を選ぶと下に色のバーが出る。マーカーをタップすると「色を変える・消す」（韓国語メモの本は、タップは辞書のまま。マーカーの上をなぞって選ぶと色を変える・消す）
+// ・マーカーにひとことメモ（n）。目次の上のボタンから一覧（色で絞る・タップでその場所へ）
+// ・保存は、読んでいる間は本を丸ごと保存しない（目次・本棚に戻ったとき、アプリから離れたとき）。同期は1つずつ混ぜる（消したものは「消した印」で）
+const KZM_COLORS = [
+  { id: 'y', name: '黄', css: 'rgba(255,226,64,.55)', rgb: '255,220,50', a: 1, dot: '#ffd83d' },
+  { id: 'p', name: 'ピンク', css: 'rgba(255,128,180,.42)', rgb: '255,120,175', a: .75, dot: '#ff86b8' },
+  { id: 'b', name: '水色', css: 'rgba(110,196,255,.45)', rgb: '100,190,255', a: .8, dot: '#6cc4ff' },
+  { id: 'g', name: '緑', css: 'rgba(120,214,120,.45)', rgb: '115,210,115', a: .8, dot: '#78d678' },
+  { id: 'o', name: 'オレンジ', css: 'rgba(255,170,80,.5)', rgb: '255,165,70', a: .85, dot: '#ffaa50' },
+];
+const KZM_STYLES = [['pen', 'ペン'], ['half', '下半分'], ['kasure', 'かすれ'], ['flat', 'ベタ']];
+const KZM_HL = !!(window.CSS && CSS.highlights && typeof Highlight === 'function');
+const KZM_OK = typeof Range !== 'undefined' && !!Range.prototype.getClientRects;
+const KZM_SKIP = 'rt, rp, button, textarea, input, .ko-tr, .ko-note-pop, .kzm-skip';
+let _kzmHits = [];            // 表示中のマーカー：{ range, m: マーカー, id }
+let _kzmDirty = false;
+let _kzmTimer = 0;
+
+function kzmStyle(){
+  if(document.getElementById('kzm-style')) return;
+  const st = document.createElement('style');
+  st.id = 'kzm-style';
+  st.textContent = KZM_COLORS.map(c => `::highlight(kzm-${c.id}){background-color:${c.css};}`).join('\n');
+  document.head.appendChild(st);
+  // かすれ用：ペンの筋（横に長いノイズで、ところどころ色を抜く）
+  document.body.insertAdjacentHTML('beforeend', '<svg id="kzm-svg" width="0" height="0" style="position:absolute;width:0;height:0" aria-hidden="true"><filter id="kzm-rough" x="0" y="0" width="1" height="1"><feTurbulence type="fractalNoise" baseFrequency="0.04 0.9" numOctaves="2" seed="3"/><feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -1.4 1.25"/><feComposite in="SourceGraphic" operator="in"/></filter></svg>');
+}
+function kzmStyleName(){
+  const v = state.settings && state.settings.markStyle;
+  const st = KZM_STYLES.some(x => x[0] === v) ? v : 'pen';
+  return (st === 'flat' && !KZM_HL) ? 'half' : st;   // ベタが使えない古いブラウザは下半分
+}
+function kzmList(){
+  const n = state.novel; if(!n || !n.kzMarks || typeof n.kzMarks !== 'object') return [];
+  return Object.keys(n.kzMarks).map(id => Object.assign({ id }, n.kzMarks[id])).filter(m => m && !m.del && m.q);
+}
+function kzmEpMarks(){ const eid = state.currentEpisodeId; return eid ? kzmList().filter(m => m.e === eid) : []; }
+
+// 段落の中の「見えている文字」の文字ノード（ルビの読み・ボタンなどは数えない）
+function kzmTextNodes(p){
+  const out = [];
+  const w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT, {
+    acceptNode: n => (n.parentElement && n.parentElement.closest(KZM_SKIP)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+  });
+  let n; while((n = w.nextNode())) out.push(n);
+  return out;
+}
+function kzmParaText(p){ return kzmTextNodes(p).map(n => n.nodeValue).join(''); }
+// 段落の文字の位置 → Range
+function kzmRangeAt(p, start, end){
+  const nodes = kzmTextNodes(p);
+  let pos = 0, sN = null, sO = 0, eN = null, eO = 0;
+  for(const n of nodes){
+    const len = n.nodeValue.length;
+    if(!sN && start <= pos + len){ sN = n; sO = start - pos; }
+    if(sN && end <= pos + len){ eN = n; eO = end - pos; break; }
+    pos += len;
+  }
+  if(!sN || !eN) return null;
+  const r = document.createRange();
+  r.setStart(sN, Math.max(0, Math.min(sO, sN.nodeValue.length)));
+  r.setEnd(eN, Math.max(0, Math.min(eO, eN.nodeValue.length)));
+  return r;
+}
+// Range の端 → 段落の文字の位置
+function kzmOffsetIn(p, node, off){
+  const nodes = kzmTextNodes(p);
+  let pos = 0;
+  if(node.nodeType !== 3){
+    // 要素の中の位置：その位置より前で終わる文字を数える
+    const r = document.createRange();
+    try{ r.setStart(node, off); r.collapse(true); }catch(_){ return null; }
+    let cnt = 0;
+    for(const n of nodes){ if(r.comparePoint(n, n.nodeValue.length) <= 0) cnt += n.nodeValue.length; else break; }
+    return cnt;
+  }
+  for(const n of nodes){ if(n === node) return pos + off; pos += n.nodeValue.length; }
+  return null;
+}
+function kzmReaderParas(){ return [...document.querySelectorAll('#viewport p[data-pi][data-qi]')]; }
+// マーカーの場所をさがす：まず覚えた段落、なければ全部の段落から（前の文字＋本文で）
+function kzmLocate(m, paras){
+  const find = p => {
+    const t = kzmParaText(p);
+    if(!t) return -1;
+    if(m.pre){ const i = t.indexOf(m.pre + m.q); if(i >= 0) return i + m.pre.length; }
+    if(m.post){ const i = t.indexOf(m.q + m.post); if(i >= 0) return i; }
+    return t.indexOf(m.q);
+  };
+  const hint = paras.find(p => +p.dataset.pi === m.pi && +p.dataset.qi === m.qi);
+  if(hint){ const i = find(hint); if(i >= 0) return { p: hint, i }; }
+  for(const p of paras){ if(p === hint) continue; const i = find(p); if(i >= 0) return { p, i }; }
+  return null;
+}
+function kzmRender(){
+  if(!KZM_OK) return;
+  kzmStyle();
+  if(KZM_HL) KZM_COLORS.forEach(c => CSS.highlights.delete('kzm-' + c.id));
+  _kzmHits = [];
+  if(state.editMode || !state.currentEpisodeId){ kzmDraw(); return; }
+  const marks = kzmEpMarks();
+  const paras = marks.length ? kzmReaderParas() : [];
+  const by = {};
+  marks.forEach(m => {
+    const at = kzmLocate(m, paras);
+    if(!at) return;
+    const r = kzmRangeAt(at.p, at.i, at.i + m.q.length);
+    if(!r) return;
+    (by[m.c] = by[m.c] || []).push(r);
+    _kzmHits.push({ range: r, m, id: m.id, p: at.p, s: at.i, e: at.i + m.q.length });
+  });
+  if(kzmStyleName() === 'flat') Object.keys(by).forEach(c => { if(KZM_COLORS.some(x => x.id === c)) CSS.highlights.set('kzm-' + c, new Highlight(...by[c])); });
+  kzmDraw();
+}
+// 1つのマーカーの、行ごとの四角（ルビの読み・ボタンは入れない・同じ行のものはつなげる）
+function kzmLineRects(h){
+  const out = [];
+  let pos = 0;
+  kzmTextNodes(h.p).forEach(n => {
+    const len = n.nodeValue.length, a = Math.max(h.s, pos), b = Math.min(h.e, pos + len);
+    if(b > a){
+      const r = document.createRange(); r.setStart(n, a - pos); r.setEnd(n, b - pos);
+      [...r.getClientRects()].forEach(rc => { if(rc.width > 0.5 && rc.height > 0.5) out.push({ l: rc.left, r: rc.right, t: rc.top, b: rc.bottom }); });
+    }
+    pos += len;
+  });
+  const lines = [];
+  out.sort((x, y) => x.t - y.t || x.l - y.l).forEach(rc => {
+    const L = lines.find(z => Math.min(z.b, rc.b) - Math.max(z.t, rc.t) > Math.min(z.b - z.t, rc.b - rc.t) * 0.5);
+    if(L){ L.l = Math.min(L.l, rc.l); L.r = Math.max(L.r, rc.r); L.t = Math.min(L.t, rc.t); L.b = Math.max(L.b, rc.b); }
+    else lines.push(Object.assign({}, rc));
+  });
+  return lines;
+}
+function kzmHash(str){ let x = 7; for(let i = 0; i < str.length; i++) x = (x * 31 + str.charCodeAt(i)) >>> 0; return x; }
+// 色の層を描く（ページの中・段落の外。本文より後ろに敷くので、文字は濃いまま）
+let _kzmRO = null;
+const _kzmSizes = new WeakMap();   // 見ている本文の大きさ
+function kzmDraw(){
+  document.querySelectorAll('#viewport .kzm-layer').forEach(l => l.remove());
+  const st = kzmStyleName();
+  if(!_kzmHits.length) return;
+  const layers = new Map();
+  // メモの印は、まとめて引いたものの最後の1つにだけ出す
+  const lastOf = {};
+  _kzmHits.forEach(h => { const g = h.m.g || h.id; if(!lastOf[g] || h.id > lastOf[g]) lastOf[g] = h.id; });
+  _kzmHits.forEach(h => {
+    const memo = h.m.n && lastOf[h.m.g || h.id] === h.id;
+    if(st === 'flat' && !memo) return;
+    const page = h.p.closest('.page');
+    if(!page || !h.p.getClientRects().length) return;      // 見えていないページ（次に出たときに描く）
+    const col = KZM_COLORS.find(c => c.id === h.m.c) || KZM_COLORS[0];
+    const lines = kzmLineRects(h);
+    if(!lines.length) return;
+    let L = layers.get(page);
+    if(!L){ L = document.createElement('div'); L.className = 'kzm-layer kzm-skip'; L.setAttribute('aria-hidden', 'true'); layers.set(page, L); }
+    const pr = page.getBoundingClientRect();
+    const ox = page.scrollLeft - pr.left - page.clientLeft, oy = page.scrollTop - pr.top - page.clientTop;
+    const boost = st === 'kasure' ? 1.3 : 1;              // かすれは筋で色が抜けるぶん濃く
+    const a = k => Math.min(1, k * col.a * boost).toFixed(2);
+    const grad = `linear-gradient(180deg,rgba(${col.rgb},${a(.5)}) 0%,rgba(${col.rgb},${a(.74)}) 18%,rgba(${col.rgb},${a(.6)}) 50%,rgba(${col.rgb},${a(.78)}) 82%,rgba(${col.rgb},${a(.48)}) 100%)`;
+    lines.forEach((rc, i) => {
+      const hh = rc.b - rc.t, seed = kzmHash(h.id + ':' + i);
+      const tilt = ((seed % 11) - 5) / 10;                  // -0.5〜0.5度（いつも同じ傾き）
+      const d = document.createElement('span');
+      d.className = 'kzm-pc kzm-' + st;
+      const top = st === 'half' ? 0.44 : 0.1, height = st === 'half' ? 0.5 : 0.82;
+      d.style.cssText = `left:${(rc.l + ox - 3).toFixed(1)}px;top:${(rc.t + oy + hh * top).toFixed(1)}px;width:${(rc.r - rc.l + 6).toFixed(1)}px;height:${(hh * height).toFixed(1)}px;transform:rotate(${tilt}deg);background:${grad};`;
+      if(st === 'kasure'){ const k = seed % 7; d.style.clipPath = `polygon(${1 + k % 3}% ${6 + k}%,100% 0,${97 + k % 3}% ${90 - k}%,0 100%)`; }
+      if(st !== 'flat') L.appendChild(d);
+    });
+    if(memo){
+      const rc = lines[lines.length - 1], hh = rc.b - rc.t;
+      const n = document.createElement('span');
+      n.className = 'kzm-note';
+      n.style.cssText = `left:${(rc.r + ox + 2).toFixed(1)}px;top:${(rc.t + oy - hh * 0.12).toFixed(1)}px;background:${col.dot};`;
+      L.appendChild(n);
+    }
+  });
+  layers.forEach((L, page) => page.appendChild(L));
+  // 文字の大きさ・行間・幅が変わったら描き直す
+  // （見はじめの1回目の知らせと、大きさが同じときは描き直さない：くり返し描かないように）
+  try{
+    if(!_kzmRO && typeof ResizeObserver === 'function') _kzmRO = new ResizeObserver(ents => {
+      let changed = false;
+      ents.forEach(en => {
+        const k = Math.round(en.contentRect.width) + 'x' + Math.round(en.contentRect.height);
+        const old = _kzmSizes.get(en.target);
+        if(old !== k){ if(old) changed = true; _kzmSizes.set(en.target, k); }
+      });
+      if(changed) kzmRenderSoon();
+    });
+    if(_kzmRO) layers.forEach((L, page) => page.querySelectorAll('.page-editor').forEach(ed => { if(!_kzmSizes.has(ed)){ _kzmSizes.set(ed, null); _kzmRO.observe(ed); } }));
+  }catch(_){}
+}
+// 設定「マーカーの見た目」
+function kzmSetStyle(v){
+  if(!KZM_STYLES.some(x => x[0] === v)) return;
+  state.settings.markStyle = v;
+  try{ debouncedSaveSettings(); }catch(_){ try{ saveSettings(); }catch(__){} }
+  kzmPanelSync();
+  kzmRender();
+}
+function kzmPanelSync(){
+  const row = document.getElementById('kzm-style-row'); if(!row) return;
+  const cur = kzmStyleName();
+  row.querySelectorAll('.ob').forEach(b => b.classList.toggle('active', b.dataset.v === cur));
+}
+(function kzmPanelRow(){
+  const body = document.getElementById('panel-body');
+  if(!body){ setTimeout(kzmPanelRow, 400); return; }
+  if(document.getElementById('kzm-style-row')) return;
+  const row = document.createElement('div');
+  row.className = 'ps'; row.id = 'kzm-style-row'; row.dataset.uxT = 'look';
+  row.innerHTML = '<div class="pl">マーカーの見た目</div><div class="pr">' +
+    KZM_STYLES.filter(x => x[0] !== 'flat' || KZM_HL).map(([v, l]) => `<button class="ob" data-v="${v}" onclick="kzmSetStyle('${v}')"><span class="kzm-sw kzm-sw-${v}">あ</span>${l}</button>`).join('') + '</div>';
+  // 「背景画像」の行のあと（なければ最後）
+  const after = [...body.children].filter(el => /背景/.test((el.querySelector('.pl') || {}).textContent || '')).pop();
+  if(after) after.after(row); else body.appendChild(row);
+  kzmPanelSync();
+})();
+function kzmRenderSoon(){ clearTimeout(_kzmTimer); _kzmTimer = setTimeout(kzmRender, 120); }
+
+// ── 選んだ文字 → マーカー ──
+function kzmSelInfo(){
+  const sel = window.getSelection();
+  if(!sel || sel.isCollapsed || !sel.rangeCount) return null;
+  const r = sel.getRangeAt(0);
+  const vp = document.getElementById('viewport');
+  if(!vp || !vp.contains(r.commonAncestorContainer)) return null;
+  const segs = [];
+  kzmReaderParas().forEach(p => {
+    if(!r.intersectsNode(p)) return;
+    const t = kzmParaText(p);
+    let s = 0, e = t.length;
+    if(p.contains(r.startContainer) || p === r.startContainer){ const o = kzmOffsetIn(p, r.startContainer, r.startOffset); if(o != null) s = o; }
+    if(p.contains(r.endContainer) || p === r.endContainer){ const o = kzmOffsetIn(p, r.endContainer, r.endOffset); if(o != null) e = o; }
+    if(e <= s) return;
+    // 前後の空白は外す
+    while(s < e && /\s/.test(t[s])) s++;
+    while(e > s && /\s/.test(t[e - 1])) e--;
+    if(e <= s) return;
+    segs.push({ p, s, e, t });
+  });
+  return segs.length ? segs : null;
+}
+// 選んだ文字に重なっている、今あるマーカー
+function kzmOverlapIds(){
+  const sel = window.getSelection();
+  if(!sel || sel.isCollapsed || !sel.rangeCount) return [];
+  const r = sel.getRangeAt(0);
+  const ids = new Set();
+  _kzmHits.forEach(h => {
+    try{ if(r.compareBoundaryPoints(Range.START_TO_END, h.range) > 0 && r.compareBoundaryPoints(Range.END_TO_START, h.range) < 0) ids.add(h.id); }catch(_){}
+  });
+  return [...ids];
+}
+function kzmDrop(ids, now){
+  const n = state.novel;
+  const all = new Set(); ids.forEach(id => kzmGroupIds(id).forEach(k => all.add(k)));
+  all.forEach(k => { if(n.kzMarks[k]) n.kzMarks[k] = { del: 1, at: now, e: n.kzMarks[k].e }; });
+  return all.size;
+}
+function kzmAdd(color){
+  const segs = kzmSelInfo();
+  const n = state.novel;
+  if(!segs || !n) return;
+  if(!n.kzMarks || typeof n.kzMarks !== 'object') n.kzMarks = {};
+  const g = 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const now = Date.now();
+  kzmDrop(kzmOverlapIds(), now);   // 重なっていたマーカーは、新しい色に置きかえる
+  segs.forEach((x, k) => {
+    const id = g + '_' + k;
+    n.kzMarks[id] = { e: state.currentEpisodeId, pi: +x.p.dataset.pi, qi: +x.p.dataset.qi, q: x.t.slice(x.s, x.e),
+      pre: x.t.slice(Math.max(0, x.s - 16), x.s), post: x.t.slice(x.e, x.e + 16), c: color, g, at: now };
+  });
+  try{ window.getSelection().removeAllRanges(); }catch(_){}
+  kzmMarkDirty();
+  kzmRender();
+  kzmHideBar();
+}
+function kzmGroupIds(id){
+  const n = state.novel; if(!n || !n.kzMarks || !n.kzMarks[id]) return [];
+  const g = n.kzMarks[id].g;
+  return g ? Object.keys(n.kzMarks).filter(k => n.kzMarks[k] && !n.kzMarks[k].del && n.kzMarks[k].g === g) : [id];
+}
+function kzmRecolor(id, color){
+  const n = state.novel; const now = Date.now();
+  kzmGroupIds(id).forEach(k => { n.kzMarks[k] = Object.assign({}, n.kzMarks[k], { c: color, at: now }); });
+  kzmMarkDirty(); kzmRender(); kzmHideBar();
+}
+function kzmRemove(id){
+  // 同期で戻らないように「消した印」を残す
+  if(id) kzmDrop([id], Date.now());
+  else { if(!kzmDrop(kzmOverlapIds(), Date.now())) return; try{ window.getSelection().removeAllRanges(); }catch(_){} }
+  kzmMarkDirty(); kzmRender(); kzmHideBar();
+  showToast('マーカーを消したよ');
+}
+
+// ── 下に出るバー ──
+let _kzmBarFor = null;   // null＝新しく引く、id＝そのマーカーを直す
+function kzmBar(){
+  let b = document.getElementById('kzm-bar');
+  if(b) return b;
+  b = document.createElement('div');
+  b.id = 'kzm-bar';
+  b.className = 'kzm-skip';
+  b.innerHTML = KZM_COLORS.map(c => `<button class="kzm-dot" data-c="${c.id}" style="background:${c.dot}" aria-label="${c.name}のマーカー"></button>`).join('') +
+    `<button class="kzm-del" aria-label="マーカーを消す" title="消す"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button>` +
+    `<button class="kzm-memo" aria-label="メモ" title="メモ"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>` +
+    `<button class="kzm-list" aria-label="マーカー一覧" title="一覧"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="9" y1="6" x2="20" y2="6"/><line x1="9" y1="12" x2="20" y2="12"/><line x1="9" y1="18" x2="20" y2="18"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></svg></button>` +
+    `<button class="kzm-x" aria-label="閉じる">✕</button>`;
+  // 押したときに選んだ文字が消えないように（ボタンにフォーカスを移さない）
+  b.addEventListener('pointerdown', e => e.preventDefault());
+  b.addEventListener('mousedown', e => e.preventDefault());
+  b.addEventListener('click', e => {
+    const t = e.target.closest('button'); if(!t) return;
+    e.stopPropagation();
+    if(t.classList.contains('kzm-x')){ kzmHideBar(); try{ window.getSelection().removeAllRanges(); }catch(_){} return; }
+    if(t.classList.contains('kzm-del')){ kzmRemove(_kzmBarFor); return; }
+    if(t.classList.contains('kzm-memo')){ const id = _kzmBarFor; kzmHideBar(); if(id) kzmEditMemo(id); return; }
+    if(t.classList.contains('kzm-list')){ kzmHideBar(); kzmOpenList(); return; }
+    const c = t.dataset.c;
+    if(_kzmBarFor) kzmRecolor(_kzmBarFor, c); else kzmAdd(c);
+  });
+  document.body.appendChild(b);
+  return b;
+}
+function kzmShowBar(forId){
+  _kzmBarFor = forId || null;
+  const b = kzmBar();
+  b.classList.toggle('edit', !!forId || kzmOverlapIds().length > 0);
+  b.classList.toggle('tap', !!forId);   // メモ・一覧ボタン：タップしたマーカーのときだけ   // 消すボタン：タップしたマーカー／選んだ文字に重なるマーカー
+  const cur = forId && state.novel && state.novel.kzMarks[forId] ? state.novel.kzMarks[forId].c : null;
+  b.querySelectorAll('.kzm-dot').forEach(d => d.classList.toggle('on', d.dataset.c === cur));
+  b.classList.add('show');
+}
+function kzmHideBar(){ const b = document.getElementById('kzm-bar'); if(b) b.classList.remove('show'); _kzmBarFor = null; }
+
+// 文字を選んだら色のバー（読書画面だけ）
+document.addEventListener('selectionchange', () => {
+  if(!KZM_OK) return;
+  clearTimeout(kzmShowBar._t);
+  kzmShowBar._t = setTimeout(() => {
+    if(state.editMode || !state.currentEpisodeId){ if(!_kzmBarFor) kzmHideBar(); return; }
+    if(kzmSelInfo()) kzmShowBar(null);
+    else if(!_kzmBarFor) kzmHideBar();
+  }, 220);
+});
+// マーカーをタップ → 色を変える・消す
+function kzmHitAt(x, y){
+  let node = null, off = 0;
+  if(document.caretPositionFromPoint){ const c = document.caretPositionFromPoint(x, y); if(c){ node = c.offsetNode; off = c.offset; } }
+  else if(document.caretRangeFromPoint){ const c = document.caretRangeFromPoint(x, y); if(c){ node = c.startContainer; off = c.startOffset; } }
+  if(!node) return null;
+  for(const h of _kzmHits){
+    try{
+      if(h.range.isPointInRange(node, off) && h.range.comparePoint(node, off) === 0){
+        // 端ぴったり（マーカーのすぐ外）はのぞく：文字の矩形で確かめる
+        const rects = [...h.range.getClientRects()];
+        if(rects.some(r => x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2)) return h;
+      }
+    }catch(_){}
+  }
+  return null;
+}
+document.addEventListener('click', e => {
+  if(!KZM_OK || !_kzmHits.length || state.editMode || !state.currentEpisodeId) return;
+  if(!e.target.closest || !e.target.closest('#viewport')) return;
+  const sel = window.getSelection(); if(sel && !sel.isCollapsed) return;
+  const h = kzmHitAt(e.clientX, e.clientY);
+  if(!h) { if(_kzmBarFor) kzmHideBar(); return; }
+  // 韓国語メモの本では、単語のタップは今まで通り辞書（マーカーは、上をなぞって選ぶと色を変える・消す）
+  try{ if(typeof koEnabled === 'function' && koEnabled() && typeof koHitAt === 'function' && koHitAt(e)) return; }catch(_){}
+  e.preventDefault(); e.stopPropagation();
+  kzmShowBar(h.id);
+}, true);
+
+// ── 表示しなおし：話を開いたとき・ページが描き直されたとき・編集の出入り ──
+(function(){
+  const start = () => {
+    const vp = document.getElementById('viewport');
+    if(!vp){ setTimeout(start, 300); return; }
+    // 自分の色の層の出し入れは数えない（描き直しがくり返さないように）
+    const mine = n => n.nodeType === 1 && (n.classList.contains('kzm-layer') || n.classList.contains('kzm-pc') || n.classList.contains('kzm-flash-layer'));
+    new MutationObserver(recs => {
+      if(recs.every(r => (r.target.nodeType === 1 && r.target.closest && r.target.closest('.kzm-layer, .kzm-flash-layer')) ||
+        (r.type === 'childList' && [...r.addedNodes, ...r.removedNodes].length && [...r.addedNodes, ...r.removedNodes].every(mine)))) return;
+      if(!state.editMode) kzmRenderSoon(); else if(_kzmHits.length || document.querySelector('#viewport .kzm-layer')) kzmRender();
+    }).observe(vp, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+    window.addEventListener('resize', () => kzmRenderSoon());
+  };
+  start();
+})();
+['enterEditMode', 'exitEditMode'].forEach(fn => {
+  if(typeof window[fn] !== 'function') return;
+  const orig = window[fn];
+  window[fn] = function(){ const r = orig.apply(this, arguments); try{ kzmHideBar(); kzmRender(); }catch(_){} return r; };
+});
+
+// ── メモ（まとめて引いたものには同じメモ） ──
+function kzmEditMemo(id){
+  const n = state.novel; if(!n || !n.kzMarks || !n.kzMarks[id] || n.kzMarks[id].del) return;
+  const cur = n.kzMarks[id].n || '';
+  $.modal_body.innerHTML = `<div style="font-family:'Noto Sans JP',sans-serif;font-size:12px;color:#888;margin-bottom:8px;line-height:1.6;word-break:break-all;">「${escapeHtml(kzmGroupQuote(id).slice(0, 80))}」</div>` +
+    `<textarea class="mi" id="kzm-memo-input" maxlength="500" placeholder="ひとことメモ（例：伏線、好きなセリフ）" style="min-height:90px;"></textarea>`;
+  const ta = document.getElementById('kzm-memo-input'); ta.value = cur;
+  showModal('マーカーのメモ', () => {
+    const v = (document.getElementById('kzm-memo-input').value || '').trim().slice(0, 500);
+    if(v === cur) return;
+    const now = Date.now();
+    kzmGroupIds(id).forEach(k => { const m = Object.assign({}, n.kzMarks[k], { at: now }); if(v) m.n = v; else delete m.n; n.kzMarks[k] = m; });
+    kzmMarkDirty(); kzmRender();
+    showToast(v ? 'メモを保存したよ' : 'メモを消したよ');
+  });
+  setTimeout(() => { try{ ta.focus(); }catch(_){} }, 50);
+}
+function kzmGroupQuote(id){
+  const n = state.novel;
+  return kzmGroupIds(id).sort().map(k => n.kzMarks[k].q).join(' ');
+}
+
+// ── マーカー一覧（目次の上のボタン・マーカーをタップしたときのバーから） ──
+let _kzmListColor = '';
+function kzmEpPlainTexts(ep){
+  const pages = ep.id === state.currentEpisodeId && Array.isArray(state.pages) ? state.pages : (ep.pages || []);
+  return pages.map(pg => (pg.paras || []).map(pa => (pa && pa.type === 'text') ? ((typeof stripFuriganaText === 'function' ? stripFuriganaText(pa.html || '') : '') || pa.text || '') : ''));
+}
+function kzmGroupsForList(){
+  const n = state.novel; if(!n) return [];
+  const eps = (n.episodes || []).slice();
+  const epIdx = new Map(eps.map((e, i) => [e.id, i]));
+  const by = new Map();
+  kzmList().forEach(m => {
+    if(!epIdx.has(m.e)) return;                         // 消した話のマーカーは出さない
+    const g = m.g || m.id;
+    if(!by.has(g)) by.set(g, []);
+    by.get(g).push(m);
+  });
+  const texts = new Map();
+  const out = [];
+  by.forEach(ms => {
+    ms.sort((a, b) => a.id < b.id ? -1 : 1);
+    const m = ms[0], ep = eps[epIdx.get(m.e)];
+    if(!texts.has(ep.id)) texts.set(ep.id, kzmEpPlainTexts(ep));
+    const t = texts.get(ep.id);
+    const pt = (t[m.pi] && t[m.pi][m.qi]) || '';
+    let pos = pt.indexOf((m.pre || '') + m.q); pos = pos >= 0 ? pos + (m.pre || '').length : pt.indexOf(m.q);
+    const found = pos >= 0 || t.some(pg => pg.some(x => x && x.includes(m.q)));
+    out.push({ id: m.id, ep, c: m.c, q: ms.map(x => x.q).join(' '), n: m.n || '', pi: m.pi || 0, qi: m.qi || 0, pos: pos < 0 ? 0 : pos, found });
+  });
+  const num = e => (typeof e.number === 'number' ? e.number : parseFloat(e.number)) || 0;
+  out.sort((a, b) => (num(a.ep) - num(b.ep)) || (epIdx.get(a.ep.id) - epIdx.get(b.ep.id)) || (a.pi - b.pi) || (a.qi - b.qi) || (a.pos - b.pos));
+  return out;
+}
+function kzmOpenList(){
+  if(!state.novel) return;
+  if(state.editMode){ showToast('編集中は使えません'); return; }
+  let ov = document.getElementById('kzm-list');
+  if(!ov){
+    ov = document.createElement('div');
+    ov.id = 'kzm-list'; ov.className = 'kzm-skip';
+    ov.innerHTML = `<div class="kzl-bar"><button class="kzl-back" aria-label="閉じる"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button><span class="kzl-title">マーカー</span><span class="kzl-count"></span></div><div class="kzl-filter"></div><div class="kzl-body"></div>`;
+    ov.querySelector('.kzl-back').onclick = kzmCloseList;
+    ov.addEventListener('click', e => {
+      const f = e.target.closest('.kzl-f'); if(f){ _kzmListColor = f.dataset.c; kzmRenderList(); return; }
+      const memo = e.target.closest('.kzl-memo-btn'); if(memo){ e.stopPropagation(); kzmEditMemoFromList(memo.closest('.kzl-item').dataset.id); return; }
+      const it = e.target.closest('.kzl-item'); if(it){ kzmCloseList(); kzmJump(it.dataset.id); }
+    });
+    document.body.appendChild(ov);
+  }
+  kzmRenderList();
+  ov.classList.add('show');
+}
+function kzmCloseList(){ const ov = document.getElementById('kzm-list'); if(ov) ov.classList.remove('show'); }
+function kzmEditMemoFromList(id){
+  kzmEditMemo(id);
+  // 保存したら一覧も新しく
+  const ok = $.modal_ok && $.modal_ok.onclick;
+  if(ok) $.modal_ok.onclick = async () => { await ok(); kzmRenderList(); };
+}
+function kzmRenderList(){
+  const ov = document.getElementById('kzm-list'); if(!ov) return;
+  const all = kzmGroupsForList();
+  const cnt = {}; all.forEach(x => { cnt[x.c] = (cnt[x.c] || 0) + 1; });
+  if(_kzmListColor && !cnt[_kzmListColor]) _kzmListColor = '';
+  ov.querySelector('.kzl-count').textContent = all.length ? all.length + '件' : '';
+  ov.querySelector('.kzl-filter').innerHTML = all.length ? `<button class="kzl-f${_kzmListColor ? '' : ' on'}" data-c="">すべて</button>` +
+    KZM_COLORS.filter(c => cnt[c.id]).map(c => `<button class="kzl-f${_kzmListColor === c.id ? ' on' : ''}" data-c="${c.id}" aria-label="${c.name}"><i style="background:${c.dot}"></i>${cnt[c.id]}</button>`).join('') : '';
+  const list = all.filter(x => !_kzmListColor || x.c === _kzmListColor);
+  if(!list.length){
+    ov.querySelector('.kzl-body').innerHTML = '<div class="kzl-empty">まだマーカーがないよ<br><small>読書画面で文字を選ぶと引けます</small></div>';
+    return;
+  }
+  let html = '', lastEp = null;
+  list.forEach(x => {
+    if(x.ep.id !== lastEp){ lastEp = x.ep.id; html += `<div class="kzl-ep">${escapeHtml(x.ep.title || ('第' + x.ep.number + '話'))}</div>`; }
+    const col = KZM_COLORS.find(c => c.id === x.c) || KZM_COLORS[0];
+    html += `<div class="kzl-item${x.found ? '' : ' lost'}" data-id="${escapeHtml(x.id)}" role="button" tabindex="0" style="--kzl-c:${col.dot}">` +
+      `<div class="kzl-q">${escapeHtml(x.q)}</div>` +
+      (x.n ? `<div class="kzl-n">${escapeHtml(x.n)}</div>` : '') +
+      (x.found ? '' : '<div class="kzl-lost">本文が変わって、場所が見つかりません</div>') +
+      `<button class="kzl-memo-btn" aria-label="メモ"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button></div>`;
+  });
+  ov.querySelector('.kzl-body').innerHTML = html;
+}
+// その場所へ（話を開いて、ページ・まとまりを合わせて、少し光らせる）
+function kzmJump(id){
+  const n = state.novel; const m = n && n.kzMarks && n.kzMarks[id];
+  if(!m || m.del) return;
+  if(!n.episodes.some(e => e.id === m.e)) return;
+  const inToc = document.body.classList.contains('toc-mode') || document.body.classList.contains('library-mode');
+  if(m.e !== state.currentEpisodeId || inToc) openEpisode(m.e);
+  kzmRender();
+  const h = _kzmHits.find(x => x.id === id);
+  if(!h){ showToast('本文が変わって、場所が見つかりませんでした'); return; }
+  const pageEl = h.p.closest('.page');
+  const pi = pageEl ? parseInt(String(pageEl.id).replace('page-', ''), 10) : state.curPage;
+  if(!isNaN(pi) && pi !== state.curPage && typeof goToPage === 'function') goToPage(pi);
+  setTimeout(() => {
+    const groupEl = h.p.closest('.subpage-group');
+    if(groupEl && pageEl && !groupEl.classList.contains('active')){
+      const sg = parseInt(groupEl.dataset.group, 10);
+      const gs = pageEl.querySelectorAll('.subpage-group');
+      gs.forEach((g, i) => { g.classList.remove('active', 'slide-up', 'fade-in'); if(i === sg) g.classList.add('active'); });
+      if(pi === state.curPage) state.subPageIndex = sg;
+      try{ updateSubPageDots(pi, sg, gs.length); }catch(_){}
+    }
+    try{ h.p.scrollIntoView({ block: 'center' }); }catch(_){}
+    setTimeout(() => kzmFlash(id), 80);
+  }, 140);
+}
+function kzmFlash(id){
+  const h = _kzmHits.find(x => x.id === id); if(!h) return;
+  const page = h.p.closest('.page'); if(!page) return;
+  const lines = kzmLineRects(h); if(!lines.length) return;
+  const pr = page.getBoundingClientRect();
+  const ox = page.scrollLeft - pr.left - page.clientLeft, oy = page.scrollTop - pr.top - page.clientTop;
+  const F = document.createElement('div'); F.className = 'kzm-flash-layer kzm-skip'; F.setAttribute('aria-hidden', 'true');
+  lines.forEach(rc => {
+    const d = document.createElement('span'); d.className = 'kzm-flash';
+    d.style.cssText = `left:${(rc.l + ox - 4).toFixed(1)}px;top:${(rc.t + oy - 3).toFixed(1)}px;width:${(rc.r - rc.l + 8).toFixed(1)}px;height:${(rc.b - rc.t + 6).toFixed(1)}px;`;
+    F.appendChild(d);
+  });
+  page.appendChild(F);
+  setTimeout(() => F.remove(), 1700);
+}
+// 目次の上にボタン
+(function kzmTocBtn(){
+  const bar = document.getElementById('toc-topbar');
+  if(!bar){ setTimeout(kzmTocBtn, 400); return; }
+  if(document.getElementById('toc-kzm-btn')) return;
+  const b = document.createElement('button');
+  b.className = 'toc-tb-btn'; b.id = 'toc-kzm-btn'; b.title = 'マーカー一覧'; b.setAttribute('aria-label', 'マーカー一覧');
+  b.innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="10" height="4" rx="1" fill="currentColor" fill-opacity=".25"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="17.5" x2="15" y2="17.5"/><line x1="15" y1="6.5" x2="21" y2="6.5"/></svg>';   // 線に色が引いてある形
+  b.onclick = kzmOpenList;
+  const exp = document.getElementById('toc-export-btn');
+  if(exp) bar.insertBefore(b, exp); else bar.appendChild(b);
+})();
+
+// ── 保存（読んでいる間は本を丸ごと保存しない） ──
+function kzmMarkDirty(){ _kzmDirty = true; }
+async function kzmFlush(){
+  if(!_kzmDirty) return;
+  _kzmDirty = false;
+  try{
+    const n = state.novel;
+    if(!n) return;
+    n.updatedAt = new Date().toISOString();
+    const i = (state.library || []).findIndex(x => x.id === n.id);
+    if(i >= 0){ state.library[i].kzMarks = JSON.parse(JSON.stringify(n.kzMarks || {})); state.library[i].updatedAt = n.updatedAt; }
+    await libDbPut(n);
+    try{ scheduleGdriveAutoSync(); }catch(_){}
+  }catch(e){ console.warn('kz marks save', e); _kzmDirty = true; }
+}
+['showToc', 'showLibrary'].forEach(fn => {
+  if(typeof window[fn] !== 'function') return;
+  const orig = window[fn];
+  window[fn] = function(){ if(_kzmDirty) kzmFlush(); kzmHideBar(); if(fn === 'showLibrary') kzmCloseList(); return orig.apply(this, arguments); };
+});
+// 本棚を通らずに別の本を開くとき（念のため）：前の本のマーカーを先に保存
+if(typeof openNovel === 'function'){
+  const _kzmOrigOpen = openNovel;
+  openNovel = async function(){ if(_kzmDirty) await kzmFlush(); kzmHideBar(); return _kzmOrigOpen.apply(this, arguments); };
+}
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'hidden' && _kzmDirty) kzmFlush(); });
+window.addEventListener('pagehide', () => { if(_kzmDirty) kzmFlush(); });
+/* ══════ マーカーここまで ══════ */
 
 function setupDoubleTap(){
   let lastTap=0;
