@@ -2,7 +2,7 @@
 // @name         イカ墨原文
 // @namespace    kazu-novel-src
 // @author       イカ墨
-// @version      1.6.1
+// @version      1.6.2
 // @description  韓国語・中国語・英語の小説の原文を、段落・空行・装飾ごと取り出す（自力翻訳用）
 // @match        *://*/*
 // @exclude      *://accounts.google.com/*
@@ -505,10 +505,20 @@
     const valid = gaps.filter(g => g != null).sort((x, y) => x - y);
     const useRects = valid.length >= Math.max(1, gaps.length * 0.6);
     if (!useRects) return els.map((_, k) => (fallback ? fallback[k] : 0));
-    const g0 = valid[Math.floor(valid.length / 4)];
+    let g0 = valid[Math.floor(valid.length / 4)]; // ふつうの段落間の空き（空行のある所より小さい側）
     const hs = rects.map(r => r.height).filter(h => h > 0);
-    const pitch = Math.max(8, (hs.length ? Math.min(...hs) : 24) + Math.max(0, g0));
-    return gaps.map((g, k) => (k === 0 ? 0 : g == null ? (fallback ? fallback[k] : 0) : Math.min(10, Math.max(0, Math.round((g - g0) / pitch)))));
+    const cs = els.length ? getComputedStyle(els[0]) : null;
+    const lh = (hs.length ? Math.min(...hs) : 0) || (cs && parseFloat(cs.lineHeight)) || (cs && (parseFloat(cs.fontSize) || 16) * 1.6) || 24;
+    // 空行がとても多い話（ほぼ毎段落のあいだに空行）では、上の値が空行の空きになってしまうので、いちばん小さい空きを使う（イカ墨翻訳と同じ）
+    if (g0 - valid[0] >= lh * 0.6) g0 = valid[0];
+    const pitch = Math.max(8, lh + Math.max(0, g0));
+    // 空の段落（空行）があれば、その数より少なくしない（イカ墨翻訳と同じ）
+    return gaps.map((g, k) => {
+      const fb = fallback ? fallback[k] || 0 : 0;
+      if (k === 0) return 0;
+      if (g == null) return fb;
+      return Math.min(10, Math.max(fb, Math.round((g - g0) / pitch)));
+    });
   }
 
   // ---------- 本文全体を、ページの並びどおりに行へ ----------
@@ -817,6 +827,9 @@ ${body}</main></body></html>`;
     // 訳の中身だけの指紋（イカ墨翻訳と同じ作り）
     const sigOf = data => strHash(JSON.stringify(((data && data.paras) || []).filter(x => x && !x.blank && !x.ilNote)
       .map(x => [x.html != null ? x.html : (x.text || ''), x.align || '', x.color || '', x.sizeRatio || '', x.box ? x.box.s + '|' + x.box.c + (x.box.b || x.box.r || x.box.w ? '|' + JSON.stringify([x.box.b || null, x.box.r || 0, x.box.w || 0]) : '') : ''])));
+    // 空行の位置も入れた指紋：空行を取り直した話（1.6.2〜）だけ使う。前の話は今までの指紋のままなので、全部が送り直しにはならない
+    const sigOf2 = data => strHash('b2|' + JSON.stringify(((data && data.paras) || []).filter(x => x && !x.ilNote)
+      .map(x => x.blank ? 0 : [x.html != null ? x.html : (x.text || ''), x.align || '', x.color || '', x.sizeRatio || '', x.box ? x.box.s + '|' + x.box.c + (x.box.b || x.box.r || x.box.w ? '|' + JSON.stringify([x.box.b || null, x.box.r || 0, x.box.w || 0]) : '') : ''])));
     let lastSend = 0, gotHello = false;
     const sendAll = info => {
       if (Date.now() - lastSend < 3000) return;
@@ -830,7 +843,7 @@ ${body}</main></body></html>`;
         const v = GM_getValue(k, null);
         if (!v || !Array.isArray(v.scenes) || !epCount(v) || !v.wk) continue;
         const key = NV + k.slice(4), wk = NV + v.wk;
-        const data = epData(v), h = strHash(JSON.stringify(data)), sig = sigOf(data), s0 = sent[key];
+        const data = epData(v), h = strHash(JSON.stringify(data)), sig = v.bv >= 2 ? sigOf2(data) : sigOf(data), s0 = sent[key];
         if (have && !skipWk.has(wk)) {
           const a = have[key];
           if (Array.isArray(a) && a[0]) { if (a[0] === sig || a[1] === sig) continue; }
@@ -881,6 +894,7 @@ ${body}</main></body></html>`;
     const ep = loadEp();
     const els = lines.map(x => x.el);
     recordScene(ep, lines.map(x => x.text), lines.map(x => lineLay(x.el, x.blanks, x.text, els)));
+    ep.bv = 2; // 空行を新しい数え方（1.6.2〜）で取り直した話：イカ墨ノベルに空行を入れ直して送る
     ep.bg = pageBackground(els[0]);
     saveEp(ep);
     if (auto) {
@@ -910,6 +924,7 @@ ${body}</main></body></html>`;
     const ep = loadEp();
     const els = items.map(x => x.el);
     recordScene(ep, items.map(x => x.t), items.map((x, k) => lineLay(x.el, bl[k], x.t, els)));
+    ep.bv = 2;
     if (!ep.bg) ep.bg = pageBackground(els[0]);
     saveEp(ep);
     updateBadge();
