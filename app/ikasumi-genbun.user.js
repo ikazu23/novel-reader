@@ -2,7 +2,7 @@
 // @name         イカ墨原文
 // @namespace    kazu-novel-src
 // @author       イカ墨
-// @version      1.6.2
+// @version      1.6.3
 // @description  韓国語・中国語・英語の小説の原文を、段落・空行・装飾ごと取り出す（自力翻訳用）
 // @match        *://*/*
 // @exclude      *://accounts.google.com/*
@@ -816,6 +816,31 @@ ${body}</main></body></html>`;
     inp.click();
   }
 
+  // ---------- 送り直す（外伝・番外編を入れ直したいときなど。イカ墨翻訳と同じ） ----------
+  // 外伝（…외전 #）・番外編（…캐릭터 프로필）は別の作品に見えるので、タイトルの頭が同じ作品をまとめて、次にイカ墨ノベルを開いたとき全部送る
+  const wkBase = wk => { const i = String(wk).indexOf(':'); return i < 0 ? null : [String(wk).slice(0, i), String(wk).slice(i + 1).replace(/#.*$/, '').replace(/\s+/g, ' ').trim()]; };
+  function relatedWks(wk) {
+    const all = new Set([wk]);
+    for (const k of GM_listValues()) { if (!k.startsWith('src:')) continue; const v = GM_getValue(k, null); if (v && v.wk) all.add(v.wk); }
+    const me = wkBase(wk);
+    if (!me || /^(kakao|ikasumi)$/.test(me[0]) || me[1].replace(/\s/g, '').length < 4) return [wk];
+    let root = me[1];
+    for (const w of all) { const b = wkBase(w); if (b && b[0] === me[0] && b[1].replace(/\s/g, '').length >= 4 && me[1].startsWith(b[1]) && b[1].length < root.length) root = b[1]; }
+    return [...all].filter(w => { const b = wkBase(w); return b && b[0] === me[0] && b[1].startsWith(root); });
+  }
+  function askResend() {
+    const wks = relatedWks(workKey());
+    let n = 0;
+    for (const k of GM_listValues()) {
+      if (!k.startsWith('src:') || /ikazu23\.github\.io/.test(k)) continue;
+      const v = GM_getValue(k, null);
+      if (v && wks.includes(v.wk) && Array.isArray(v.scenes) && epCount(v)) n++;
+    }
+    if (!n) { toast('この作品の原文の記録がありません（話を開くと取り出されます）', 4000); return; }
+    GM_setValue('forceSend', { wks, at: Date.now() });
+    toast(`次にイカ墨ノベルを開いたとき、この作品（外伝・番外編も）の原文${n}話を送り直します`, 5000);
+  }
+
   // ---------- イカ墨ノベルへ送る（翻訳とは別の本「作品名（原文）」として入る） ----------
   const NV = 'genbun|';
   const workLabel = w => String(w || '').replace(/\s*#\s*(화|話|권|편|회|부)?/g, ' ').replace(/\s+/g, ' ').trim() || '作品';
@@ -837,6 +862,9 @@ ${body}</main></body></html>`;
       const have = info && info.have && typeof info.have === 'object' ? info.have : null;
       const skipWk = new Set(info && Array.isArray(info.skipWk) ? info.skipWk : []);
       const sent = GM_getValue('novelSent', {});
+      // メニューの「送り直す」：その作品の話は、ノベルにあってもなくても全部送る
+      const fs = GM_getValue('forceSend', null);
+      const force = fs && Array.isArray(fs.wks) && Date.now() - (fs.at || 0) < 7 * 24 * 3600 * 1000 ? new Set(fs.wks) : null;
       const eps = [];
       for (const k of GM_listValues()) {
         if (!k.startsWith('src:') || /ikazu23\.github\.io/.test(k)) continue; // イカ墨ノベルの中で取り出した話は送り返さない
@@ -844,7 +872,8 @@ ${body}</main></body></html>`;
         if (!v || !Array.isArray(v.scenes) || !epCount(v) || !v.wk) continue;
         const key = NV + k.slice(4), wk = NV + v.wk;
         const data = epData(v), h = strHash(JSON.stringify(data)), sig = v.bv >= 2 ? sigOf2(data) : sigOf(data), s0 = sent[key];
-        if (have && !skipWk.has(wk)) {
+        if (force && force.has(v.wk)) { /* 送り直す作品：必ず送る */ }
+        else if (have && !skipWk.has(wk)) {
           const a = have[key];
           if (Array.isArray(a) && a[0]) { if (a[0] === sig || a[1] === sig) continue; }
           else if (a && s0 && s0.h === h) continue;
@@ -852,6 +881,7 @@ ${body}</main></body></html>`;
         const work = workLabel(v.work);
         eps.push({ key, wk, work: work + '（原文）', title: v.title, num: v.num, n: epCount(v), h, sig, at: v.at, data });
       }
+      if (force) GM_deleteValue('forceSend'); // 送り直しは1回だけ
       if (eps.length) { post({ type: 'send', eps }); toast(`イカ墨原文：${eps.length}話を送りました`, 3000); }
     };
     addEventListener('message', e => {
@@ -1311,6 +1341,7 @@ ${body}</main></body></html>`;
   MENU('メニューを開く', openSheet);
   MENU('「挿絵あり」の印をつける／外す', toggleIlMark);
   MENU('記録を書き出す（ほかの端末へ）', exportData);
+  if (location.host !== 'ikazu23.github.io') MENU('この作品をイカ墨ノベルに送り直す（外伝・番外編も）', askResend);
   MENU('記録を読み込む', importData);
   MENU('このサイトでボタンを常に表示（切り替え）', () => { const k = 'force:' + location.host, v = !GM_getValue(k, false); GM_setValue(k, v); toast(v ? '常に表示します' : '自動に戻しました'); check(); });
   MENU('このサイトではボタンを出さない（切り替え）', () => { const k = 'hide:' + location.host, v = !GM_getValue(k, false); GM_setValue(k, v); toast(v ? 'このサイトでは出しません' : '出すように戻しました'); check(); });

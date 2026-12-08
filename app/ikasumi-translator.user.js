@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.26
+// @version      10.6.27
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -4600,6 +4600,7 @@ ${body}</main></body></html>`;
     alert('並びをリセットしました。最初から「訳」を押しながら読み進めてください');
   });
   GM_registerMenuCommand('この話の訳を消す', () => clearEpisode());
+  if (location.host !== 'ikazu23.github.io') GM_registerMenuCommand('この作品をイカ墨ノベルに送り直す（外伝・番外編も）', askResend);
   GM_registerMenuCommand('この作品の「前の話の続き」をリセット', () => {
     GM_deleteValue(tailKey());
     alert('リセットしました（人物・用語メモはそのまま）');
@@ -4626,6 +4627,32 @@ ${body}</main></body></html>`;
   // 受け取ったという返事が来た話だけ「渡した」と覚える。ほかのサイトでは何もしない
   const EP_SLIM_AFTER = 7 * 24 * 3600 * 1000; // ノベルに届いた控えを軽くするまでの日数（訳してから）
   const hashStr = t => { let h = 5381; for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return h.toString(36) + ':' + t.length; };
+  // ---------- 送り直す（外伝・番外編を入れ直したいときなど） ----------
+  // 作品のキーは「サイト:タイトル（話数は#）」なので、外伝（…외전 #）・番外編（…캐릭터 프로필）は別の作品に見える。
+  // 今の作品と、タイトルの頭が同じ作品（いちばん短いタイトルで始まるもの）をまとめて、次にイカ墨ノベルを開いたとき全部送る
+  const wkBase = wk => { const i = String(wk).indexOf(':'); return i < 0 ? null : [String(wk).slice(0, i), String(wk).slice(i + 1).replace(/#.*$/, '').replace(/\s+/g, ' ').trim()]; };
+  function relatedWks(wk) {
+    const all = new Set([wk]);
+    for (const k of GM_listValues()) { if (!k.startsWith('ep:')) continue; const v = GM_getValue(k, null); if (v && v.wk) all.add(v.wk); }
+    const me = wkBase(wk);
+    if (!me || /^(kakao|ikasumi)$/.test(me[0]) || me[1].replace(/\s/g, '').length < 4) return [wk]; // カカオ・ムンピアは作品番号で分かれているのでそのまま
+    let root = me[1];
+    for (const w of all) { const b = wkBase(w); if (b && b[0] === me[0] && b[1].replace(/\s/g, '').length >= 4 && me[1].startsWith(b[1]) && b[1].length < root.length) root = b[1]; }
+    return [...all].filter(w => { const b = wkBase(w); return b && b[0] === me[0] && b[1].startsWith(root); });
+  }
+  function askResend() {
+    const wks = relatedWks(workKey());
+    let n = 0, slimN = 0;
+    for (const k of GM_listValues()) {
+      if (!k.startsWith('ep:')) continue;
+      const v = GM_getValue(k, null);
+      if (!v || !wks.includes(v.wk)) continue;
+      if (v.slim) slimN++; else if (v.data) n++;
+    }
+    if (!n) { ui.toast(slimN ? `この作品の控えは、全部軽くしてあって送れません（訳し直すと送れます）` : 'この作品の訳の控えがありません（訳した話を開いて「訳」を押すと控えられます）', 5000); return; }
+    GM_setValue('forceSend', { wks, at: Date.now() });
+    ui.toast(`次にイカ墨ノベルを開いたとき、この作品（外伝・番外編も）の訳を送り直します（控え${n}件${slimN ? `・ほか${slimN}件は軽くしてあるので送れません` : ''}）`, 6000);
+  }
   function novelHandoff() {
     if (OUT_X || window.top !== window.self || location.host !== 'ikazu23.github.io') return;
     const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
@@ -4642,6 +4669,9 @@ ${body}</main></body></html>`;
       const have = info && info.have && typeof info.have === 'object' ? info.have : null;
       const skipWk = new Set(info && Array.isArray(info.skipWk) ? info.skipWk : []);
       const sent = GM_getValue('novelSent', {});
+      // メニューの「送り直す」：その作品の話は、ノベルにあってもなくても全部送る（ノベルの側で、同じ話は入れ替えず・外伝は「後ろに足す」を選べる）
+      const fs = GM_getValue('forceSend', null);
+      const force = fs && Array.isArray(fs.wks) && Date.now() - (fs.at || 0) < 7 * 24 * 3600 * 1000 ? new Set(fs.wks) : null;
       const best = new Map(); // 話ごとに1つ（エンジン別に複数あれば新しい方）
       const slimAt = new Map(); // 中身を消した（軽くした）控えの、いちばん新しい時刻
       for (const k of GM_listValues()) {
@@ -4663,7 +4693,8 @@ ${body}</main></body></html>`;
         const h = hashStr(JSON.stringify(v.data)); // 中身・見た目（囲みなど）が変わったら送り直す
         const sig = sigOf(v.data);
         const sentBefore = () => s0 && (s0.h ? s0.h === h : (s0.n || 0) >= (v.n || 0) && s0.hv);
-        if (have && !skipWk.has(v.wk)) {
+        if (force && force.has(v.wk)) { /* 送り直す作品：下で必ず送る */ }
+        else if (have && !skipWk.has(v.wk)) {
           const a = have[v.page];
           if (Array.isArray(a) && a[0]) {
             // ノベルにまったく同じ版がある話は、訳してから7日たったら控えの中身を消して軽くする（端末の保存が大きくなりすぎないように）
@@ -4683,6 +4714,7 @@ ${body}</main></body></html>`;
           GM_setValue(v.key, { work: cur.work, wk: cur.wk, title: cur.title, num: cur.num, prov: cur.prov, at: cur.at, n: cur.n || 0, slim: Date.now() });
         } catch (e) { /* 軽くできなくても、送るのはいつも通り */ }
       }
+      if (force) GM_deleteValue('forceSend'); // 送り直しは1回だけ
       if (eps.length) { post({ type: 'send', eps }); try { ui.toast(`イカ墨翻訳：${eps.length}話を送りました`, 3000); } catch (e) { /* 表示できない */ } }
       else if (!best.size && !sendAll.told) { sendAll.told = true; try { ui.toast('イカ墨翻訳：この端末で訳した話の控えがまだありません（訳した話を開いて「訳」を押すと控えられます）', 5000); } catch (e) { /* 表示できない */ } }
     };
