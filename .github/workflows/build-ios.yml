@@ -22,7 +22,11 @@ jobs:
           # iPhone版ではまだ使わないもの（ネイティブ読み上げ）は外す
           npm uninstall @capacitor-community/text-to-speech || true
           npm install @capacitor/ios@^6.1.0
-          npx cap add ios
+          # cap add は最後の pod install で落ちることがある（Podfile が iOS 13 のままだと Googleログインの部品が入らない）
+          npx cap add ios || true
+          test -f ios/App/Podfile
+          sed -i '' -E "s/^platform :ios, '[0-9.]+'/platform :ios, '15.0'/" ios/App/Podfile
+          grep -n "^platform :ios" ios/App/Podfile
           npx cap sync ios
 
       - name: イカ墨のしくみ（Swift・スクリプト）を足す
