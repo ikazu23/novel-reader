@@ -2,7 +2,7 @@
 // @name         イカ墨原文
 // @namespace    kazu-novel-src
 // @author       イカ墨
-// @version      1.6.3
+// @version      1.6.4
 // @description  韓国語・中国語・英語の小説の原文を、段落・空行・装飾ごと取り出す（自力翻訳用）
 // @match        *://*/*
 // @exclude      *://accounts.google.com/*
@@ -837,8 +837,17 @@ ${body}</main></body></html>`;
       if (v && wks.includes(v.wk) && Array.isArray(v.scenes) && epCount(v)) n++;
     }
     if (!n) { toast('この作品の原文の記録がありません（話を開くと取り出されます）', 4000); return; }
-    GM_setValue('forceSend', { wks, at: Date.now() });
+    const fs0 = GM_getValue('forceSend', null) || {};
+    GM_setValue('forceSend', { wks: [...new Set([...(fs0.wks || []), ...wks])], pages: fs0.pages || [], at: Date.now() });
     toast(`次にイカ墨ノベルを開いたとき、この作品（外伝・番外編も）の原文${n}話を送り直します`, 5000);
+  }
+  // この話だけ送り直す：イカ墨ノベルが「どの本に入れる？」を聞き直して、前に入れた本から移す
+  function askResendEp() {
+    const v = GM_getValue(epKey(), null);
+    if (!v || !Array.isArray(v.scenes) || !epCount(v)) { toast('この話の原文の記録がありません（話を開くと取り出されます）', 4000); return; }
+    const fs0 = GM_getValue('forceSend', null) || {};
+    GM_setValue('forceSend', { wks: fs0.wks || [], pages: [...new Set([...(fs0.pages || []), pageId()])], at: Date.now() });
+    toast('次にイカ墨ノベルを開いたとき、この話を送り直します（入れる本を選べます）', 5000);
   }
 
   // ---------- イカ墨ノベルへ送る（翻訳とは別の本「作品名（原文）」として入る） ----------
@@ -864,7 +873,9 @@ ${body}</main></body></html>`;
       const sent = GM_getValue('novelSent', {});
       // メニューの「送り直す」：その作品の話は、ノベルにあってもなくても全部送る
       const fs = GM_getValue('forceSend', null);
-      const force = fs && Array.isArray(fs.wks) && Date.now() - (fs.at || 0) < 7 * 24 * 3600 * 1000 ? new Set(fs.wks) : null;
+      const fresh = fs && Date.now() - (fs.at || 0) < 7 * 24 * 3600 * 1000;
+      const forceW = new Set(fresh && Array.isArray(fs.wks) ? fs.wks : []), forceP = new Set(fresh && Array.isArray(fs.pages) ? fs.pages : []);
+      const force = fs ? { has: (v, pg) => forceW.has(v.wk) || forceP.has(pg) } : null;
       const eps = [];
       for (const k of GM_listValues()) {
         if (!k.startsWith('src:') || /ikazu23\.github\.io/.test(k)) continue; // イカ墨ノベルの中で取り出した話は送り返さない
@@ -872,14 +883,14 @@ ${body}</main></body></html>`;
         if (!v || !Array.isArray(v.scenes) || !epCount(v) || !v.wk) continue;
         const key = NV + k.slice(4), wk = NV + v.wk;
         const data = epData(v), h = strHash(JSON.stringify(data)), sig = v.bv >= 2 ? sigOf2(data) : sigOf(data), s0 = sent[key];
-        if (force && force.has(v.wk)) { /* 送り直す作品：必ず送る */ }
+        if (force && force.has(v, k.slice(4))) { /* 送り直す作品・話：必ず送る */ }
         else if (have && !skipWk.has(wk)) {
           const a = have[key];
           if (Array.isArray(a) && a[0]) { if (a[0] === sig || a[1] === sig) continue; }
           else if (a && s0 && s0.h === h) continue;
         } else if (s0 && s0.h === h) continue;
         const work = workLabel(v.work);
-        eps.push({ key, wk, work: work + '（原文）', title: v.title, num: v.num, n: epCount(v), h, sig, at: v.at, data });
+        eps.push({ key, wk, work: work + '（原文）', title: v.title, num: v.num, n: epCount(v), h, sig, at: v.at, data, ...(forceP.has(k.slice(4)) ? { pick: 1 } : {}) });
       }
       if (force) GM_deleteValue('forceSend'); // 送り直しは1回だけ
       if (eps.length) { post({ type: 'send', eps }); toast(`イカ墨原文：${eps.length}話を送りました`, 3000); }
@@ -1342,6 +1353,7 @@ ${body}</main></body></html>`;
   MENU('「挿絵あり」の印をつける／外す', toggleIlMark);
   MENU('記録を書き出す（ほかの端末へ）', exportData);
   if (location.host !== 'ikazu23.github.io') MENU('この作品をイカ墨ノベルに送り直す（外伝・番外編も）', askResend);
+  if (location.host !== 'ikazu23.github.io') MENU('この話をイカ墨ノベルに送り直す（入れる本を選び直す）', askResendEp);
   MENU('記録を読み込む', importData);
   MENU('このサイトでボタンを常に表示（切り替え）', () => { const k = 'force:' + location.host, v = !GM_getValue(k, false); GM_setValue(k, v); toast(v ? '常に表示します' : '自動に戻しました'); check(); });
   MENU('このサイトではボタンを出さない（切り替え）', () => { const k = 'hide:' + location.host, v = !GM_getValue(k, false); GM_setValue(k, v); toast(v ? 'このサイトでは出しません' : '出すように戻しました'); check(); });

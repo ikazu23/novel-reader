@@ -6532,22 +6532,27 @@ function kzSheet(build){
 const kzEsc = t => String(t == null ? '' : t).replace(/[&<>"]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
 function kzAskTargets(works){
   const books = state.library.filter(n => !n.shared).map(n => ({ id: n.id, title: n.title || '無題の小説' }));   // 共有された作品（ほかの人の本）には入れない
-  const sel = works.map(() => ({ mode: 'new', book: books[0] ? books[0].id : null, never: true }));
+  const sel = works.map(w => ({ mode: w.pick && books.length ? 'book' : 'new', book: books[0] ? books[0].id : null, never: !w.pick, follow: true }));
+  const anyPick = works.some(w => w.pick);
   return kzSheet((sh, done) => {
     const render = () => {
       sh.innerHTML = `<div class="kzs-grab"></div>
         <div class="kzs-hd"><div class="kzs-ic">訳</div><div class="kzs-t">イカ墨翻訳から訳が届きました</div></div>
-        <div class="kzs-sub">初めての作品だけ、入れる本を選んでください。次からは自動で入ります。</div>
+        <div class="kzs-sub">${anyPick ? '送り直した話を入れる本を選んでください。前に入れた本からは移します。' : '初めての作品だけ、入れる本を選んでください。次からは自動で入ります。'}</div>
         <div class="kzs-list">${works.map((w, i) => {
           const s = sel[i];
           const seg = [['new', '新しい本'], ...(books.length ? [['book', '本棚の本']] : []), ['none', '入れない']]
             .map(([v, l]) => `<button class="${s.mode === v ? 'on' : ''}" data-i="${i}" data-mode="${v}">${l}</button>`).join('');
+          const follow = w.pick && s.mode !== 'none' ? `<div class="kzs-never"><button class="${s.follow ? 'on' : ''}" data-i="${i}" data-follow="1"><span></span>この作品の次の話からもこの本に入れる</button><button class="${!s.follow ? 'on' : ''}" data-i="${i}" data-follow="0"><span></span>この話だけ</button></div>` : '';
           const extra = s.mode === 'book'
-            ? `<div class="kzs-books">${books.map(b => `<button class="${s.book === b.id ? 'on' : ''}" data-i="${i}" data-book="${kzEsc(b.id)}">${kzEsc(b.title)}</button>`).join('')}</div>`
+            ? `<div class="kzs-books">${books.map(b => `<button class="${s.book === b.id ? 'on' : ''}" data-i="${i}" data-book="${kzEsc(b.id)}">${kzEsc(b.title)}</button>`).join('')}</div>` + follow
+            : s.mode === 'new' ? follow
+            : s.mode === 'none' && w.pick ? ''
             : s.mode === 'none'
             ? `<div class="kzs-never"><button class="${!s.never ? 'on' : ''}" data-i="${i}" data-never="0"><span></span>今回だけ</button><button class="${s.never ? 'on' : ''}" data-i="${i}" data-never="1"><span></span>この作品は今後も入れない</button></div>`
             : '';
-          return `<div class="kzs-card"><div class="kzs-w"><span>${kzEsc(w.work || '作品')}</span><small>${w.eps.length}話</small></div><div class="kzs-seg">${seg}</div>${extra}</div>`;
+          const name = w.pick ? (w.eps.length === 1 ? kzEpTitle(w.eps[0].title) : (w.work || '作品')) : (w.work || '作品');
+          return `<div class="kzs-card"><div class="kzs-w"><span>${kzEsc(name)}</span><small>${w.pick ? '選び直す・' : ''}${w.eps.length}話</small></div><div class="kzs-seg">${seg}</div>${extra}</div>`;
         }).join('')}</div>
         <div class="kzs-btns"><button class="kzs-later" data-a="later">あとで</button><button class="kzs-ok" data-a="ok">取り込む</button></div>`;
     };
@@ -6559,7 +6564,9 @@ function kzAskTargets(works){
       if(b.dataset.mode){ sel[i].mode = b.dataset.mode; render(); return; }
       if(b.dataset.book){ sel[i].book = b.dataset.book; render(); return; }
       if(b.dataset.never){ sel[i].never = b.dataset.never === '1'; render(); return; }
+      if(b.dataset.follow){ sel[i].follow = b.dataset.follow === '1'; render(); return; }
       if(b.dataset.a === 'later') return done(works.map(() => 'later'));
+      if(b.dataset.a === 'ok'){ works.forEach((w, i) => { if(w.pick) w.follow = sel[i].follow; }); }
       if(b.dataset.a === 'ok') return done(sel.map(s => s.mode === 'new' ? 'new' : s.mode === 'book' ? (s.book || 'new') : (s.never ? 'skip' : 'later')));
     });
   });
@@ -6702,11 +6709,13 @@ async function kzReceive(eps){
   try{
     const map = kzLinkMap();
     const groups = new Map();
-    eps.forEach(p => { if(p && p.key && p.wk && p.data){ const g = groups.get(p.wk) || { wk: p.wk, work: p.work, eps: [] }; g.eps.push(p); groups.set(p.wk, g); } });
+    // pick：スクリプトの「この話を送り直す（入れる本を選び直す）」で届いた話。作品の決まりに関係なく、入れる本を聞く
+    eps.forEach(p => { if(p && p.key && p.wk && p.data){ const gk = p.pick ? p.wk + '\u0001pick' : p.wk; const g = groups.get(gk) || { wk: p.wk, work: p.work, pick: !!p.pick, eps: [] }; g.eps.push(p); groups.set(gk, g); } });
     const acks = []; const ask = []; const todo = [];
     for(const g of groups.values()){
       const t = map[g.wk];
-      if(t === 'skip') acks.push(...g.eps.map(p => ({ key: p.key, n: p.n || 0, h: p.h || '' })));
+      if(g.pick) ask.push(g);
+      else if(t === 'skip') acks.push(...g.eps.map(p => ({ key: p.key, n: p.n || 0, h: p.h || '' })));
       else if(t && state.library.some(n => n.id === t)) todo.push([t, g]);
       else ask.push(g); // まだ決めていない・本が消された作品
     }
@@ -6714,14 +6723,16 @@ async function kzReceive(eps){
       const ans = await kzAskTargets(ask);
       for(let i = 0; i < ask.length; i++){
         const g = ask[i], a = ans[i];
-        if(a === 'later') continue;
+        if(a === 'later' || (g.pick && a === 'skip')) continue;
         if(a === 'skip'){ map[g.wk] = 'skip'; acks.push(...g.eps.map(p => ({ key: p.key, n: p.n || 0, h: p.h || '' }))); continue; }
         let id = a;
         if(a === 'new'){
           const nv = makeNovel(g.work || '無題の小説');
           await libDbPut(nv); state.library.push(nv); id = nv.id;
         }
-        map[g.wk] = id; todo.push([id, g]);
+        // 選び直した話は「次の話からもこの本」を選んだとき（または決まっていないとき）だけ、作品の決まりも変える
+        if(!g.pick || g.follow || !(map[g.wk] && map[g.wk] !== 'skip' && state.library.some(n => n.id === map[g.wk]))) map[g.wk] = id;
+        todo.push([id, g]);
       }
       kzSaveLinkMap(map);
     }
@@ -6770,6 +6781,29 @@ async function kzReceive(eps){
       if(!r) continue;
       acks.push(...r.acks); added += r.added; updated += r.updated; skipped += r.skipped;
     }
+    // 選び直した話：前に入れたほかの本からは消す（手で直していない話だけ。直した話は残して知らせる）
+    const kept = [];
+    for(const [id, g] of todo){
+      if(!g.pick) continue;
+      for(const p of g.eps){
+        const dest = state.library.find(n => n.id === id);
+        const destNv = state.currentNovelId === id && state.novel ? state.novel : dest;
+        if(!destNv || !kzEpByKey(destNv, p)) continue; // 入らなかった話（やめた・残した）は動かさない
+        for(const b of state.library){
+          if(b.id === id) continue;
+          const nv = state.currentNovelId === b.id && state.novel ? state.novel : b;
+          const e = kzEpByKey(nv, p);
+          if(!e) continue;
+          if(e.id === state.currentEpisodeId || !kzUntouched(e)){ kept.push(nv.title || '無題の小説'); continue; }
+          nv.episodes = nv.episodes.filter(x => x !== e);
+          if(nv.kzDel && nv.kzDel[p.key]){ nv.kzDel = Object.assign({}, nv.kzDel); delete nv.kzDel[p.key]; }
+          nv.updatedAt = new Date().toISOString();
+          if(nv === state.novel){ try{ save(); if(!state.currentEpisodeId) renderToc(); }catch(_){} }
+          else { try{ await libDbPut(nv); }catch(_){} }
+        }
+      }
+    }
+    if(kept.length) setTimeout(() => showToast(`「${[...new Set(kept)].join('」「')}」にも同じ話が残っています（手で直した話・開いている話なので消していません）`), 2600);
     if(acks.length) kzLinkPost({ type: 'ack', items: acks });
     try{ if(document.getElementById('library-screen').classList.contains('show')) renderLibrary(); }catch(_){}
     if(added || updated) showToast(`イカ墨翻訳から取り込みました（追加${added}話・更新${updated}話${skipped ? `・スキップ${skipped}話` : ''}）`);
@@ -17029,7 +17063,8 @@ if(typeof kzReceive === 'function'){
     try{
       const acks = [], keep = [], changed = new Set();
       (eps || []).forEach(p => {
-        const n = p && p.key && kzDelBooks().find(b => b.kzDel && b.kzDel[p.key]);
+        // 選び直して送った話（pick）・ほかの本にいま入っている話（本を移した）は、消した印があっても入れる
+        const n = p && p.key && !p.pick && !kzDelBooks().some(b => (b.episodes || []).some(e => e.kzImport && e.kzImport.key === p.key)) && kzDelBooks().find(b => b.kzDel && b.kzDel[p.key]);
         if(!n){ keep.push(p); return; }
         const d = n.kzDel[p.key];
         if(p.sig && d.sig !== String(p.sig)){ d.sig = String(p.sig); changed.add(n); }

@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.27
+// @version      10.6.28
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -4601,6 +4601,7 @@ ${body}</main></body></html>`;
   });
   GM_registerMenuCommand('この話の訳を消す', () => clearEpisode());
   if (location.host !== 'ikazu23.github.io') GM_registerMenuCommand('この作品をイカ墨ノベルに送り直す（外伝・番外編も）', askResend);
+  if (location.host !== 'ikazu23.github.io') GM_registerMenuCommand('この話をイカ墨ノベルに送り直す（入れる本を選び直す）', askResendEp);
   GM_registerMenuCommand('この作品の「前の話の続き」をリセット', () => {
     GM_deleteValue(tailKey());
     alert('リセットしました（人物・用語メモはそのまま）');
@@ -4650,8 +4651,24 @@ ${body}</main></body></html>`;
       if (v.slim) slimN++; else if (v.data) n++;
     }
     if (!n) { ui.toast(slimN ? `この作品の控えは、全部軽くしてあって送れません（訳し直すと送れます）` : 'この作品の訳の控えがありません（訳した話を開いて「訳」を押すと控えられます）', 5000); return; }
-    GM_setValue('forceSend', { wks, at: Date.now() });
+    const fs0 = GM_getValue('forceSend', null) || {};
+    GM_setValue('forceSend', { wks: [...new Set([...(fs0.wks || []), ...wks])], pages: fs0.pages || [], at: Date.now() });
     ui.toast(`次にイカ墨ノベルを開いたとき、この作品（外伝・番外編も）の訳を送り直します（控え${n}件${slimN ? `・ほか${slimN}件は軽くしてあるので送れません` : ''}）`, 6000);
+  }
+  // この話だけ送り直す：イカ墨ノベルが「どの本に入れる？」を聞き直して、前に入れた本から移す（間違えてほかの本に入れたとき）
+  function askResendEp() {
+    if (OUT_X) { ui.toast('日本語以外に訳しているときは、イカ墨ノベルには送りません', 4000); return; }
+    const page = workKey() + '|' + pageId();
+    let ok = false, slim = false;
+    for (const k of GM_listValues()) {
+      if (!k.startsWith('ep:' + page + '@')) continue;
+      const v = GM_getValue(k, null);
+      if (v && v.slim) slim = true; else if (v && v.data) ok = true;
+    }
+    if (!ok) { ui.toast(slim ? 'この話の控えは軽くしてあって送れません（もう一度「訳」を押すと控えられて、送れます）' : 'この話の訳の控えがありません（「訳」を押すと控えられます）', 5000); return; }
+    const fs0 = GM_getValue('forceSend', null) || {};
+    GM_setValue('forceSend', { wks: fs0.wks || [], pages: [...new Set([...(fs0.pages || []), page])], at: Date.now() });
+    ui.toast('次にイカ墨ノベルを開いたとき、この話を送り直します（入れる本を選べます）', 5000);
   }
   function novelHandoff() {
     if (OUT_X || window.top !== window.self || location.host !== 'ikazu23.github.io') return;
@@ -4671,7 +4688,9 @@ ${body}</main></body></html>`;
       const sent = GM_getValue('novelSent', {});
       // メニューの「送り直す」：その作品の話は、ノベルにあってもなくても全部送る（ノベルの側で、同じ話は入れ替えず・外伝は「後ろに足す」を選べる）
       const fs = GM_getValue('forceSend', null);
-      const force = fs && Array.isArray(fs.wks) && Date.now() - (fs.at || 0) < 7 * 24 * 3600 * 1000 ? new Set(fs.wks) : null;
+      const fresh = fs && Date.now() - (fs.at || 0) < 7 * 24 * 3600 * 1000;
+      const forceW = new Set(fresh && Array.isArray(fs.wks) ? fs.wks : []), forceP = new Set(fresh && Array.isArray(fs.pages) ? fs.pages : []);
+      const force = fs ? { has: v => forceW.has(v.wk) || forceP.has(v.page) } : null;
       const best = new Map(); // 話ごとに1つ（エンジン別に複数あれば新しい方）
       const slimAt = new Map(); // 中身を消した（軽くした）控えの、いちばん新しい時刻
       for (const k of GM_listValues()) {
@@ -4693,7 +4712,7 @@ ${body}</main></body></html>`;
         const h = hashStr(JSON.stringify(v.data)); // 中身・見た目（囲みなど）が変わったら送り直す
         const sig = sigOf(v.data);
         const sentBefore = () => s0 && (s0.h ? s0.h === h : (s0.n || 0) >= (v.n || 0) && s0.hv);
-        if (force && force.has(v.wk)) { /* 送り直す作品：下で必ず送る */ }
+        if (force && force.has(v)) { /* 送り直す作品・話：下で必ず送る */ }
         else if (have && !skipWk.has(v.wk)) {
           const a = have[v.page];
           if (Array.isArray(a) && a[0]) {
@@ -4704,7 +4723,7 @@ ${body}</main></body></html>`;
           else if (a && sentBefore()) continue; // 指紋ができる前に入れた話：前と同じ決め方
           // ノベルに無い話（消した話・まだ入れていない話）は送る
         } else if (sentBefore()) continue;
-        eps.push({ key: v.page, wk: v.wk, work: v.work, title: v.title, num: v.num, n: v.n || 0, h, sig, at: v.at, data: v.data });
+        eps.push({ key: v.page, wk: v.wk, work: v.work, title: v.title, num: v.num, n: v.n || 0, h, sig, at: v.at, data: v.data, ...(forceP.has(v.page) ? { pick: 1 } : {}) });
       }
       // 軽くする：話の名前・番号・文の数だけ残す（訳の表示・原文の下の訳には使っていないので、そちらはそのまま）
       for (const v of slim) {
