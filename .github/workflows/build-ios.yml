@@ -1,0 +1,63 @@
+# iPhone版（署名なしのIPA）を作る。AltStore／SideStore で自分のApple IDを使って入れる
+name: Build iOS (unsigned IPA)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ios:
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Capacitor の iOS プロジェクトを作る
+        working-directory: mobile-app
+        run: |
+          npm install
+          # iPhone版ではまだ使わないもの（Googleログイン・ネイティブ読み上げ）は外す
+          npm uninstall @capgo/capacitor-social-login @capacitor-community/text-to-speech || true
+          npm install @capacitor/ios@^6.1.0
+          npx cap add ios
+          npx cap sync ios
+
+      - name: イカ墨のしくみ（Swift・スクリプト）を足す
+        run: |
+          APP=mobile-app/ios/App/App
+          cp mobile-app/ios-native/*.swift "$APP/"
+          mkdir -p "$APP/kz"
+          cp mobile-app/kz/kz_shim.js mobile-app/kz/translator.user.js mobile-app/kz/munpia.user.js mobile-app/kz/genbun.user.js "$APP/kz/"
+          cp mobile-app/ios-native/kz_ios.js "$APP/kz/"
+          gem list -i xcodeproj >/dev/null || sudo gem install xcodeproj
+          ruby mobile-app/ios-native/add_files.rb mobile-app/ios/App/App.xcodeproj
+          python3 mobile-app/ios-native/patch_ios.py "$APP"
+
+      - name: ビルド（署名なし）
+        working-directory: mobile-app/ios/App
+        run: |
+          set -o pipefail
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tee xcodebuild.log | grep -E "error:|warning: .*Kz|BUILD (SUCCEEDED|FAILED)" || true
+          test -d build/Build/Products/Release-iphoneos/App.app
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/App.app Payload/
+          zip -qry ikasumi-novel.ipa Payload
+
+      - name: ビルドの記録（失敗したとき用）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: mobile-app/ios/App/xcodebuild.log
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ikasumi-novel-ipa
+          path: mobile-app/ios/App/ikasumi-novel.ipa
