@@ -2,7 +2,7 @@
 // @name         イカ墨原文
 // @namespace    kazu-novel-src
 // @author       イカ墨
-// @version      1.6.1
+// @version      1.6.4
 // @description  韓国語・中国語・英語の小説の原文を、段落・空行・装飾ごと取り出す（自力翻訳用）
 // @match        *://*/*
 // @exclude      *://accounts.google.com/*
@@ -505,10 +505,20 @@
     const valid = gaps.filter(g => g != null).sort((x, y) => x - y);
     const useRects = valid.length >= Math.max(1, gaps.length * 0.6);
     if (!useRects) return els.map((_, k) => (fallback ? fallback[k] : 0));
-    const g0 = valid[Math.floor(valid.length / 4)];
+    let g0 = valid[Math.floor(valid.length / 4)]; // ふつうの段落間の空き（空行のある所より小さい側）
     const hs = rects.map(r => r.height).filter(h => h > 0);
-    const pitch = Math.max(8, (hs.length ? Math.min(...hs) : 24) + Math.max(0, g0));
-    return gaps.map((g, k) => (k === 0 ? 0 : g == null ? (fallback ? fallback[k] : 0) : Math.min(10, Math.max(0, Math.round((g - g0) / pitch)))));
+    const cs = els.length ? getComputedStyle(els[0]) : null;
+    const lh = (hs.length ? Math.min(...hs) : 0) || (cs && parseFloat(cs.lineHeight)) || (cs && (parseFloat(cs.fontSize) || 16) * 1.6) || 24;
+    // 空行がとても多い話（ほぼ毎段落のあいだに空行）では、上の値が空行の空きになってしまうので、いちばん小さい空きを使う（イカ墨翻訳と同じ）
+    if (g0 - valid[0] >= lh * 0.6) g0 = valid[0];
+    const pitch = Math.max(8, lh + Math.max(0, g0));
+    // 空の段落（空行）があれば、その数より少なくしない（イカ墨翻訳と同じ）
+    return gaps.map((g, k) => {
+      const fb = fallback ? fallback[k] || 0 : 0;
+      if (k === 0) return 0;
+      if (g == null) return fb;
+      return Math.min(10, Math.max(fb, Math.round((g - g0) / pitch)));
+    });
   }
 
   // ---------- 本文全体を、ページの並びどおりに行へ ----------
@@ -806,6 +816,40 @@ ${body}</main></body></html>`;
     inp.click();
   }
 
+  // ---------- 送り直す（外伝・番外編を入れ直したいときなど。イカ墨翻訳と同じ） ----------
+  // 外伝（…외전 #）・番外編（…캐릭터 프로필）は別の作品に見えるので、タイトルの頭が同じ作品をまとめて、次にイカ墨ノベルを開いたとき全部送る
+  const wkBase = wk => { const i = String(wk).indexOf(':'); return i < 0 ? null : [String(wk).slice(0, i), String(wk).slice(i + 1).replace(/#.*$/, '').replace(/\s+/g, ' ').trim()]; };
+  function relatedWks(wk) {
+    const all = new Set([wk]);
+    for (const k of GM_listValues()) { if (!k.startsWith('src:')) continue; const v = GM_getValue(k, null); if (v && v.wk) all.add(v.wk); }
+    const me = wkBase(wk);
+    if (!me || /^(kakao|ikasumi)$/.test(me[0]) || me[1].replace(/\s/g, '').length < 4) return [wk];
+    let root = me[1];
+    for (const w of all) { const b = wkBase(w); if (b && b[0] === me[0] && b[1].replace(/\s/g, '').length >= 4 && me[1].startsWith(b[1]) && b[1].length < root.length) root = b[1]; }
+    return [...all].filter(w => { const b = wkBase(w); return b && b[0] === me[0] && b[1].startsWith(root); });
+  }
+  function askResend() {
+    const wks = relatedWks(workKey());
+    let n = 0;
+    for (const k of GM_listValues()) {
+      if (!k.startsWith('src:') || /ikazu23\.github\.io/.test(k)) continue;
+      const v = GM_getValue(k, null);
+      if (v && wks.includes(v.wk) && Array.isArray(v.scenes) && epCount(v)) n++;
+    }
+    if (!n) { toast('この作品の原文の記録がありません（話を開くと取り出されます）', 4000); return; }
+    const fs0 = GM_getValue('forceSend', null) || {};
+    GM_setValue('forceSend', { wks: [...new Set([...(fs0.wks || []), ...wks])], pages: fs0.pages || [], at: Date.now() });
+    toast(`次にイカ墨ノベルを開いたとき、この作品（外伝・番外編も）の原文${n}話を送り直します`, 5000);
+  }
+  // この話だけ送り直す：イカ墨ノベルが「どの本に入れる？」を聞き直して、前に入れた本から移す
+  function askResendEp() {
+    const v = GM_getValue(epKey(), null);
+    if (!v || !Array.isArray(v.scenes) || !epCount(v)) { toast('この話の原文の記録がありません（話を開くと取り出されます）', 4000); return; }
+    const fs0 = GM_getValue('forceSend', null) || {};
+    GM_setValue('forceSend', { wks: fs0.wks || [], pages: [...new Set([...(fs0.pages || []), pageId()])], at: Date.now() });
+    toast('次にイカ墨ノベルを開いたとき、この話を送り直します（入れる本を選べます）', 5000);
+  }
+
   // ---------- イカ墨ノベルへ送る（翻訳とは別の本「作品名（原文）」として入る） ----------
   const NV = 'genbun|';
   const workLabel = w => String(w || '').replace(/\s*#\s*(화|話|권|편|회|부)?/g, ' ').replace(/\s+/g, ' ').trim() || '作品';
@@ -817,6 +861,9 @@ ${body}</main></body></html>`;
     // 訳の中身だけの指紋（イカ墨翻訳と同じ作り）
     const sigOf = data => strHash(JSON.stringify(((data && data.paras) || []).filter(x => x && !x.blank && !x.ilNote)
       .map(x => [x.html != null ? x.html : (x.text || ''), x.align || '', x.color || '', x.sizeRatio || '', x.box ? x.box.s + '|' + x.box.c + (x.box.b || x.box.r || x.box.w ? '|' + JSON.stringify([x.box.b || null, x.box.r || 0, x.box.w || 0]) : '') : ''])));
+    // 空行の位置も入れた指紋：空行を取り直した話（1.6.2〜）だけ使う。前の話は今までの指紋のままなので、全部が送り直しにはならない
+    const sigOf2 = data => strHash('b2|' + JSON.stringify(((data && data.paras) || []).filter(x => x && !x.ilNote)
+      .map(x => x.blank ? 0 : [x.html != null ? x.html : (x.text || ''), x.align || '', x.color || '', x.sizeRatio || '', x.box ? x.box.s + '|' + x.box.c + (x.box.b || x.box.r || x.box.w ? '|' + JSON.stringify([x.box.b || null, x.box.r || 0, x.box.w || 0]) : '') : ''])));
     let lastSend = 0, gotHello = false;
     const sendAll = info => {
       if (Date.now() - lastSend < 3000) return;
@@ -824,21 +871,28 @@ ${body}</main></body></html>`;
       const have = info && info.have && typeof info.have === 'object' ? info.have : null;
       const skipWk = new Set(info && Array.isArray(info.skipWk) ? info.skipWk : []);
       const sent = GM_getValue('novelSent', {});
+      // メニューの「送り直す」：その作品の話は、ノベルにあってもなくても全部送る
+      const fs = GM_getValue('forceSend', null);
+      const fresh = fs && Date.now() - (fs.at || 0) < 7 * 24 * 3600 * 1000;
+      const forceW = new Set(fresh && Array.isArray(fs.wks) ? fs.wks : []), forceP = new Set(fresh && Array.isArray(fs.pages) ? fs.pages : []);
+      const force = fs ? { has: (v, pg) => forceW.has(v.wk) || forceP.has(pg) } : null;
       const eps = [];
       for (const k of GM_listValues()) {
         if (!k.startsWith('src:') || /ikazu23\.github\.io/.test(k)) continue; // イカ墨ノベルの中で取り出した話は送り返さない
         const v = GM_getValue(k, null);
         if (!v || !Array.isArray(v.scenes) || !epCount(v) || !v.wk) continue;
         const key = NV + k.slice(4), wk = NV + v.wk;
-        const data = epData(v), h = strHash(JSON.stringify(data)), sig = sigOf(data), s0 = sent[key];
-        if (have && !skipWk.has(wk)) {
+        const data = epData(v), h = strHash(JSON.stringify(data)), sig = v.bv >= 2 ? sigOf2(data) : sigOf(data), s0 = sent[key];
+        if (force && force.has(v, k.slice(4))) { /* 送り直す作品・話：必ず送る */ }
+        else if (have && !skipWk.has(wk)) {
           const a = have[key];
           if (Array.isArray(a) && a[0]) { if (a[0] === sig || a[1] === sig) continue; }
           else if (a && s0 && s0.h === h) continue;
         } else if (s0 && s0.h === h) continue;
         const work = workLabel(v.work);
-        eps.push({ key, wk, work: work + '（原文）', title: v.title, num: v.num, n: epCount(v), h, sig, at: v.at, data });
+        eps.push({ key, wk, work: work + '（原文）', title: v.title, num: v.num, n: epCount(v), h, sig, at: v.at, data, ...(forceP.has(k.slice(4)) ? { pick: 1 } : {}) });
       }
+      if (force) GM_deleteValue('forceSend'); // 送り直しは1回だけ
       if (eps.length) { post({ type: 'send', eps }); toast(`イカ墨原文：${eps.length}話を送りました`, 3000); }
     };
     addEventListener('message', e => {
@@ -881,6 +935,7 @@ ${body}</main></body></html>`;
     const ep = loadEp();
     const els = lines.map(x => x.el);
     recordScene(ep, lines.map(x => x.text), lines.map(x => lineLay(x.el, x.blanks, x.text, els)));
+    ep.bv = 2; // 空行を新しい数え方（1.6.2〜）で取り直した話：イカ墨ノベルに空行を入れ直して送る
     ep.bg = pageBackground(els[0]);
     saveEp(ep);
     if (auto) {
@@ -910,6 +965,7 @@ ${body}</main></body></html>`;
     const ep = loadEp();
     const els = items.map(x => x.el);
     recordScene(ep, items.map(x => x.t), items.map((x, k) => lineLay(x.el, bl[k], x.t, els)));
+    ep.bv = 2;
     if (!ep.bg) ep.bg = pageBackground(els[0]);
     saveEp(ep);
     updateBadge();
@@ -1296,6 +1352,8 @@ ${body}</main></body></html>`;
   MENU('メニューを開く', openSheet);
   MENU('「挿絵あり」の印をつける／外す', toggleIlMark);
   MENU('記録を書き出す（ほかの端末へ）', exportData);
+  if (location.host !== 'ikazu23.github.io') MENU('この作品をイカ墨ノベルに送り直す（外伝・番外編も）', askResend);
+  if (location.host !== 'ikazu23.github.io') MENU('この話をイカ墨ノベルに送り直す（入れる本を選び直す）', askResendEp);
   MENU('記録を読み込む', importData);
   MENU('このサイトでボタンを常に表示（切り替え）', () => { const k = 'force:' + location.host, v = !GM_getValue(k, false); GM_setValue(k, v); toast(v ? '常に表示します' : '自動に戻しました'); check(); });
   MENU('このサイトではボタンを出さない（切り替え）', () => { const k = 'hide:' + location.host, v = !GM_getValue(k, false); GM_setValue(k, v); toast(v ? 'このサイトでは出しません' : '出すように戻しました'); check(); });

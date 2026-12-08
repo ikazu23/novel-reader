@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.25
+// @version      10.6.28
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -700,6 +700,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
 - Each input paragraph starts with [[number]]. In the output, start each paragraph with the same [[number]] in the same order. One paragraph per number. Do not add, remove, merge or split numbers.
 - Tags like <t1>…</t1> or <t2/> inside a paragraph mark formatting (bold, italic, strikethrough, color, etc.). In the translation, wrap the corresponding words with the same numbered tags. Do not change the numbers, count or nesting of tags, do not remove them and do not create new ones. Put standalone tags like <t2/> in the matching place.` : sys() + `
 - 入力の各段落の先頭には [[番号]] が付いている。出力でも各段落の先頭に同じ [[番号]] を同じ順で付ける。1つの番号に1段落。番号の追加・削除・統合・分割をしない。
+- 「그래.」「네.」「……」のような短い一言だけの段落も、必ずその番号の段落として1つずつ訳す。前後の段落とくっつけたり、訳を隣の番号にずらしたりしない。
 - 段落内の <t1>…</t1> や <t2/> のようなタグは、太字・斜体・取り消し線・文字色などの装飾の目印。訳文でも、対応する語句を同じ番号のタグで囲む。タグの番号・数・入れ子を変えず、消さず、新しく作らない。<t2/> のような単独タグは対応する位置に置く。`;
 
   // ---------- 本文検出 ----------
@@ -2492,8 +2493,20 @@ ${bodyHtml}
     }
   }
 
-  // 韓国語が残っている（または訳が抜けた）段落か
-  const needsFix = (t, src) => t == null || leftIn(t, src) > 0;
+  // 訳と原文の組み合わせがずれていそうか（「그래.」のような短い行の訳に隣の段落の訳が入った、長い段落に一言だけの訳が付いた）
+  // 韓国語→日本語のときだけ。長さがふつうではありえないほど違うときだけ「ずれ」とみなす
+  const oddLen = (t, src) => {
+    if (t == null || src == null || OUT_X || curLang() !== 'ko') return false;
+    const n = x => String(stripTags(String(x))).replace(/\s+/g, '').length;
+    const a = n(src), b = n(t), h = ko(src);
+    if (!a || !b) return false;
+    const words = String(stripTags(String(src))).trim().split(/\s+/).length; // 「ㅋㅋㅋㅋ」のような繰り返しは、短く訳しても正しいので見ない
+    return b > a * 4 + 20 || (h >= 15 && words >= 4 && b < h * 0.3);
+  };
+  // 前の訳より今度の訳のほうがよいか（韓国語が少ない、または同じでずれが直った）
+  const betterTr = (t, old, src) => old == null || leftIn(t, src) < leftIn(old, src) || (leftIn(t, src) <= leftIn(old, src) && oddLen(old, src) && !oddLen(t, src));
+  // 韓国語が残っている（または訳が抜けた・ずれた）段落か
+  const needsFix = (t, src) => t == null || leftIn(t, src) > 0 || oddLen(t, src);
 
   // 韓国語が残った段落だけ、小さく分けて最大2回まで訳し直す
   async function fixLeftovers(c, els, srcs, tr, whole, ref, skip) {
@@ -2525,20 +2538,20 @@ ${bodyHtml}
           }
         } catch { w = whole; r = ref; rl = 'この話の冒頭の訳文'; wl = ''; }
         const user = buildUser(c, w, r, rl, ids.map(i => `[[${i + 1}]] ${srcs[i]}`).join('\n\n'), wl);
-        user.msg += OUT_ZH ? `\n\n（注意：上次这些段落以${LZ().name}返回。请务必在每个段落开头加上 [[编号]]，全部译成中文，不要留下任何${LZ().name}。）` : OUT_EN ? `\n\n(Note: last time these paragraphs came back in ${LE().name}. Always start each paragraph with its [[number]] and translate everything into English, leaving no ${LE().name}.)` : `\n\n（注意：前回これらの段落は${L().name}のまま返ってきました。必ず各段落の先頭に [[番号]] を付け、${L().name}を一文字も残さず日本語だけで訳してください）`;
+        user.msg += OUT_ZH ? `\n\n（注意：上次这些段落以${LZ().name}返回。请务必在每个段落开头加上 [[编号]]，全部译成中文，不要留下任何${LZ().name}。）` : OUT_EN ? `\n\n(Note: last time these paragraphs came back in ${LE().name}. Always start each paragraph with its [[number]] and translate everything into English, leaving no ${LE().name}.)` : `\n\n（注意：前回これらの段落は${L().name}のまま返ってきたか、訳が隣の段落とずれていました。必ず各段落の先頭に [[番号]] を付け、短い一言の段落も含めて1つの番号に1段落ずつ、${L().name}を一文字も残さず日本語だけで訳してください）`;
         try {
           const m = parseNum(await withRetry(mm => llm(c, sysNum(), user, mm), modelList(c), (...a) => ui.toast(waitMsg(...a))));
           for (const i of ids) {
             if (!m.has(i + 1)) continue;
             const t = clean(m.get(i + 1), srcs[i]);
-            if (t && (tr[i] == null || leftIn(t, srcs[i]) < leftIn(tr[i], srcs[i]))) tr[i] = t;
+            if (t && betterTr(t, tr[i], srcs[i])) tr[i] = t;
           }
         } catch (e) {
           if (/^BLOCKED/.test(e.message) && e.partial) {
             // 途中で止められた：訳せた段落は使い、止められた段落だけ諦める（後ろの段落は次の回でもう一度）
             const pm = parseNum(e.partial), cn = cutNum(e.partial);
             for (const i of ids) {
-              if (i + 1 < cn && pm.has(i + 1)) { const t = clean(pm.get(i + 1), srcs[i]); if (t && (tr[i] == null || leftIn(t, srcs[i]) < leftIn(tr[i], srcs[i]))) tr[i] = t; }
+              if (i + 1 < cn && pm.has(i + 1)) { const t = clean(pm.get(i + 1), srcs[i]); if (t && betterTr(t, tr[i], srcs[i])) tr[i] = t; }
               else if (i + 1 === cn) skip.add(i);
             }
           } else if (/^BLOCKED/.test(e.message)) ids.forEach(i => skip.add(i));
@@ -3164,15 +3177,15 @@ ${bodyHtml}
         items.forEach(({ el, src }) => { if (el.textContent !== textApplied.get(el)) applyText(el, liveData.map[src], src); });
         // 韓国語が残った文・抜けた文は、最大2回まで自動で訳し直す
         for (let round = 1; round <= 2 && !liveErr; round++) {
-          const bad = items.filter(({ src }) => hasKo(src));
+          const bad = items.filter(({ src }) => hasKo(src) || oddLen(liveData.map[src], src));
           if (!bad.length) break;
           ui.toast(`${L().name}が残った${bad.length}文を訳し直し中…${round > 1 ? '（2回目）' : ''}`);
           const before = {};
           bad.forEach(({ el, src }) => { before[src] = liveData.map[src]; delete liveData.map[src]; liveQueue.set(src, el); });
-          await runParallel(OUT_ZH ? `（注意：上次这些句子残留了${LZ().name}。请务必在每个段落开头加上 [[编号]]，全部译成中文，不要留下任何${LZ().name}。）` : OUT_EN ? `(Note: last time ${LE().name} was left in these lines. Always start each paragraph with its [[number]] and translate everything into English, leaving no ${LE().name}.)` : `（注意：前回これらの文は${L().name}が残りました。必ず各段落の先頭に [[番号]] を付け、${L().name}を一文字も残さず日本語だけで訳してください）`);
+          await runParallel(OUT_ZH ? `（注意：上次这些句子残留了${LZ().name}。请务必在每个段落开头加上 [[编号]]，全部译成中文，不要留下任何${LZ().name}。）` : OUT_EN ? `(Note: last time ${LE().name} was left in these lines. Always start each paragraph with its [[number]] and translate everything into English, leaving no ${LE().name}.)` : `（注意：前回これらの文は${L().name}が残ったか、訳が隣の段落とずれていました。必ず各段落の先頭に [[番号]] を付け、短い一言の段落も含めて1つの番号に1段落ずつ、${L().name}を一文字も残さず日本語だけで訳してください）`);
           bad.forEach(({ el, src }) => {
             const old = before[src], cur = liveData.map[src];
-            if (old != null && (cur == null || leftIn(cur, src) > leftIn(old, src))) liveData.map[src] = old; // 前より悪くなったら前の訳を使う
+            if (old != null && (cur == null || leftIn(cur, src) > leftIn(old, src) || (oddLen(cur, src) && !oddLen(old, src)))) liveData.map[src] = old; // 前より悪くなったら前の訳を使う
             reapplyText(el, liveData.map[src], src);
           });
         }
@@ -4587,6 +4600,8 @@ ${body}</main></body></html>`;
     alert('並びをリセットしました。最初から「訳」を押しながら読み進めてください');
   });
   GM_registerMenuCommand('この話の訳を消す', () => clearEpisode());
+  if (location.host !== 'ikazu23.github.io') GM_registerMenuCommand('この作品をイカ墨ノベルに送り直す（外伝・番外編も）', askResend);
+  if (location.host !== 'ikazu23.github.io') GM_registerMenuCommand('この話をイカ墨ノベルに送り直す（入れる本を選び直す）', askResendEp);
   GM_registerMenuCommand('この作品の「前の話の続き」をリセット', () => {
     GM_deleteValue(tailKey());
     alert('リセットしました（人物・用語メモはそのまま）');
@@ -4613,6 +4628,48 @@ ${body}</main></body></html>`;
   // 受け取ったという返事が来た話だけ「渡した」と覚える。ほかのサイトでは何もしない
   const EP_SLIM_AFTER = 7 * 24 * 3600 * 1000; // ノベルに届いた控えを軽くするまでの日数（訳してから）
   const hashStr = t => { let h = 5381; for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return h.toString(36) + ':' + t.length; };
+  // ---------- 送り直す（外伝・番外編を入れ直したいときなど） ----------
+  // 作品のキーは「サイト:タイトル（話数は#）」なので、外伝（…외전 #）・番外編（…캐릭터 프로필）は別の作品に見える。
+  // 今の作品と、タイトルの頭が同じ作品（いちばん短いタイトルで始まるもの）をまとめて、次にイカ墨ノベルを開いたとき全部送る
+  const wkBase = wk => { const i = String(wk).indexOf(':'); return i < 0 ? null : [String(wk).slice(0, i), String(wk).slice(i + 1).replace(/#.*$/, '').replace(/\s+/g, ' ').trim()]; };
+  function relatedWks(wk) {
+    const all = new Set([wk]);
+    for (const k of GM_listValues()) { if (!k.startsWith('ep:')) continue; const v = GM_getValue(k, null); if (v && v.wk) all.add(v.wk); }
+    const me = wkBase(wk);
+    if (!me || /^(kakao|ikasumi)$/.test(me[0]) || me[1].replace(/\s/g, '').length < 4) return [wk]; // カカオ・ムンピアは作品番号で分かれているのでそのまま
+    let root = me[1];
+    for (const w of all) { const b = wkBase(w); if (b && b[0] === me[0] && b[1].replace(/\s/g, '').length >= 4 && me[1].startsWith(b[1]) && b[1].length < root.length) root = b[1]; }
+    return [...all].filter(w => { const b = wkBase(w); return b && b[0] === me[0] && b[1].startsWith(root); });
+  }
+  function askResend() {
+    const wks = relatedWks(workKey());
+    let n = 0, slimN = 0;
+    for (const k of GM_listValues()) {
+      if (!k.startsWith('ep:')) continue;
+      const v = GM_getValue(k, null);
+      if (!v || !wks.includes(v.wk)) continue;
+      if (v.slim) slimN++; else if (v.data) n++;
+    }
+    if (!n) { ui.toast(slimN ? `この作品の控えは、全部軽くしてあって送れません（訳し直すと送れます）` : 'この作品の訳の控えがありません（訳した話を開いて「訳」を押すと控えられます）', 5000); return; }
+    const fs0 = GM_getValue('forceSend', null) || {};
+    GM_setValue('forceSend', { wks: [...new Set([...(fs0.wks || []), ...wks])], pages: fs0.pages || [], at: Date.now() });
+    ui.toast(`次にイカ墨ノベルを開いたとき、この作品（外伝・番外編も）の訳を送り直します（控え${n}件${slimN ? `・ほか${slimN}件は軽くしてあるので送れません` : ''}）`, 6000);
+  }
+  // この話だけ送り直す：イカ墨ノベルが「どの本に入れる？」を聞き直して、前に入れた本から移す（間違えてほかの本に入れたとき）
+  function askResendEp() {
+    if (OUT_X) { ui.toast('日本語以外に訳しているときは、イカ墨ノベルには送りません', 4000); return; }
+    const page = workKey() + '|' + pageId();
+    let ok = false, slim = false;
+    for (const k of GM_listValues()) {
+      if (!k.startsWith('ep:' + page + '@')) continue;
+      const v = GM_getValue(k, null);
+      if (v && v.slim) slim = true; else if (v && v.data) ok = true;
+    }
+    if (!ok) { ui.toast(slim ? 'この話の控えは軽くしてあって送れません（もう一度「訳」を押すと控えられて、送れます）' : 'この話の訳の控えがありません（「訳」を押すと控えられます）', 5000); return; }
+    const fs0 = GM_getValue('forceSend', null) || {};
+    GM_setValue('forceSend', { wks: fs0.wks || [], pages: [...new Set([...(fs0.pages || []), page])], at: Date.now() });
+    ui.toast('次にイカ墨ノベルを開いたとき、この話を送り直します（入れる本を選べます）', 5000);
+  }
   function novelHandoff() {
     if (OUT_X || window.top !== window.self || location.host !== 'ikazu23.github.io') return;
     const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
@@ -4629,6 +4686,11 @@ ${body}</main></body></html>`;
       const have = info && info.have && typeof info.have === 'object' ? info.have : null;
       const skipWk = new Set(info && Array.isArray(info.skipWk) ? info.skipWk : []);
       const sent = GM_getValue('novelSent', {});
+      // メニューの「送り直す」：その作品の話は、ノベルにあってもなくても全部送る（ノベルの側で、同じ話は入れ替えず・外伝は「後ろに足す」を選べる）
+      const fs = GM_getValue('forceSend', null);
+      const fresh = fs && Date.now() - (fs.at || 0) < 7 * 24 * 3600 * 1000;
+      const forceW = new Set(fresh && Array.isArray(fs.wks) ? fs.wks : []), forceP = new Set(fresh && Array.isArray(fs.pages) ? fs.pages : []);
+      const force = fs ? { has: v => forceW.has(v.wk) || forceP.has(v.page) } : null;
       const best = new Map(); // 話ごとに1つ（エンジン別に複数あれば新しい方）
       const slimAt = new Map(); // 中身を消した（軽くした）控えの、いちばん新しい時刻
       for (const k of GM_listValues()) {
@@ -4650,7 +4712,8 @@ ${body}</main></body></html>`;
         const h = hashStr(JSON.stringify(v.data)); // 中身・見た目（囲みなど）が変わったら送り直す
         const sig = sigOf(v.data);
         const sentBefore = () => s0 && (s0.h ? s0.h === h : (s0.n || 0) >= (v.n || 0) && s0.hv);
-        if (have && !skipWk.has(v.wk)) {
+        if (force && force.has(v)) { /* 送り直す作品・話：下で必ず送る */ }
+        else if (have && !skipWk.has(v.wk)) {
           const a = have[v.page];
           if (Array.isArray(a) && a[0]) {
             // ノベルにまったく同じ版がある話は、訳してから7日たったら控えの中身を消して軽くする（端末の保存が大きくなりすぎないように）
@@ -4660,7 +4723,7 @@ ${body}</main></body></html>`;
           else if (a && sentBefore()) continue; // 指紋ができる前に入れた話：前と同じ決め方
           // ノベルに無い話（消した話・まだ入れていない話）は送る
         } else if (sentBefore()) continue;
-        eps.push({ key: v.page, wk: v.wk, work: v.work, title: v.title, num: v.num, n: v.n || 0, h, sig, at: v.at, data: v.data });
+        eps.push({ key: v.page, wk: v.wk, work: v.work, title: v.title, num: v.num, n: v.n || 0, h, sig, at: v.at, data: v.data, ...(forceP.has(v.page) ? { pick: 1 } : {}) });
       }
       // 軽くする：話の名前・番号・文の数だけ残す（訳の表示・原文の下の訳には使っていないので、そちらはそのまま）
       for (const v of slim) {
@@ -4670,6 +4733,7 @@ ${body}</main></body></html>`;
           GM_setValue(v.key, { work: cur.work, wk: cur.wk, title: cur.title, num: cur.num, prov: cur.prov, at: cur.at, n: cur.n || 0, slim: Date.now() });
         } catch (e) { /* 軽くできなくても、送るのはいつも通り */ }
       }
+      if (force) GM_deleteValue('forceSend'); // 送り直しは1回だけ
       if (eps.length) { post({ type: 'send', eps }); try { ui.toast(`イカ墨翻訳：${eps.length}話を送りました`, 3000); } catch (e) { /* 表示できない */ } }
       else if (!best.size && !sendAll.told) { sendAll.told = true; try { ui.toast('イカ墨翻訳：この端末で訳した話の控えがまだありません（訳した話を開いて「訳」を押すと控えられます）', 5000); } catch (e) { /* 表示できない */ } }
     };
