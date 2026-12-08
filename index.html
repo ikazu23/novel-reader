@@ -6566,7 +6566,7 @@ function kzAskTargets(works){
 }
 // 同じ話数がすでにあるとき（自分で入れた話・手で直した話）：上書きするか。null＝やめる
 function kzAskOverwrite(nums, total){
-  let ow = false;
+  let ow = '0'; // 0＝残す 1＝上書き a＝後ろに足す
   const list = nums.slice(0, 12).map(n => `第${n}話`).join('・') + (nums.length > 12 ? ` ほか${nums.length - 12}話` : '');
   return kzSheet((sh, done) => {
     const render = () => {
@@ -6574,19 +6574,24 @@ function kzAskOverwrite(nums, total){
         <div class="kzs-hd"><div class="kzs-ic">訳</div><div class="kzs-t">同じ話数がすでにあります</div></div>
         <div class="kzs-sub">届いた${total}話のうち、${nums.length}話は本に同じ話数があります（自分で入れた話・手で直した話）。</div>
         <div class="kzs-warn">${kzEsc(list)}<small>上書きすると、今の内容は自動バックアップに残ります</small></div>
-        <button class="kzs-opt ${!ow ? 'on' : ''}" data-ow="0"><span></span><div>今ある話を残す<small>届いた話のうち、新しい話数だけ入れる</small></div></button>
-        <button class="kzs-opt ${ow ? 'on' : ''}" data-ow="1"><span></span><div>届いた訳で上書きする<small>同じ話数を、届いた訳に入れ替える</small></div></button>
+        <button class="kzs-opt ${ow === '0' ? 'on' : ''}" data-ow="0"><span></span><div>今ある話を残す<small>届いた話のうち、新しい話数だけ入れる</small></div></button>
+        <button class="kzs-opt ${ow === 'a' ? 'on' : ''}" data-ow="a"><span></span><div>後ろに足す（別の話として入れる）<small>今ある話は残して、届いた話を最後の話の後ろに足す（外伝・番外編など）</small></div></button>
+        <button class="kzs-opt ${ow === '1' ? 'on' : ''}" data-ow="1"><span></span><div>届いた訳で上書きする<small>同じ話数を、届いた訳に入れ替える</small></div></button>
         <div class="kzs-btns"><button class="kzs-later" data-a="cancel">やめる</button><button class="kzs-ok" data-a="ok">決定</button></div>`;
     };
     render();
     sh.addEventListener('click', ev => {
       const b = ev.target.closest('button');
       if(!b) return;
-      if(b.dataset.ow){ ow = b.dataset.ow === '1'; render(); return; }
+      if(b.dataset.ow){ ow = b.dataset.ow; render(); return; }
       if(b.dataset.a === 'cancel') return done(null);
-      if(b.dataset.a === 'ok') return done(ow);
+      if(b.dataset.a === 'ok') return done(ow === '1' ? true : ow === 'a' ? 'append' : false);
     });
   });
+}
+// 前にこの仕組みで入れた話（どこから来た話か＝key で見分ける。話数が変わっても・外伝を後ろに足しても同じ話）
+function kzEpByKey(novel, p){
+  return (novel.episodes || []).find(e => e.kzImport && e.kzImport.key === p.key) || null;
 }
 // 手で直した話に新しい版が届いたときに聞くシート（「残す」がふつう）
 function kzAskEdited(nums){
@@ -6630,22 +6635,30 @@ function kzDeferredLater(){
     kzReceive(list);
   }, 700);
 }
-function kzImportInto(novelId, list, overwriteOthers, overwriteEdited){
+function kzImportInto(novelId, list, overwriteOthers, overwriteEdited, addedNow){
   const isCur = state.currentNovelId === novelId && state.novel;
   if(isCur){ try{ if(state.editMode) syncEditorToState(state.curPage); syncCurrentEpisode(); }catch(_){} }
   const novel = isCur ? state.novel : state.library.find(n => n.id === novelId);
   if(!novel) return null;
   const acks = []; let added = 0, updated = 0, skipped = 0, touched = false;
+  const lastNum = () => novel.episodes.reduce((m, e) => Math.max(m, e.number), 0);
+  addedNow = addedNow || new Set(); // この取り込み（届いた1回分）で入れた話
   list.slice().sort((a, b) => (kzEpNum(a) ?? 1e9) - (kzEpNum(b) ?? 1e9)).forEach(p => {
-    let num = kzEpNum(p);
-    if(num == null) num = novel.episodes.reduce((m, e) => Math.max(m, e.number), 0) + 1;
+    const byKey = kzEpByKey(novel, p);
+    let num = byKey ? byKey.number : kzEpNum(p);
+    if(num == null) num = lastNum() + 1;
+    if(!byKey){
+      const same = novel.episodes.find(e => e.number === num);
+      // 同じ話数に別の話がある：「後ろに足す」を選んだとき・この取り込みで入れたばかりの別の話のときは、最後の話の後ろに足す
+      if(same && same.charCount && (overwriteOthers === 'append' || addedNow.has(same.id))) num = lastNum() + 1;
+    }
     const pages = [{ paras: kzItemsToParas(kzItemsFromData(p.data || {}), stdFont(novel)) }];
     const cc = countChars(pages);
     const mark = { key: p.key, n: p.n || 0, cc, h: kzPagesHash2(pages), hv: 2, ...(p.sig ? { sig: String(p.sig), sv: 2 } : {}) };
-    const ep = novel.episodes.find(e => e.number === num);
+    const ep = byKey || novel.episodes.find(e => e.number === num);
     if(!ep){
       const ne = makeEpisode(num, kzEpTitle(p.title), pages); ne.charCount = cc; ne.kzImport = mark;
-      novel.episodes.push(ne); added++;
+      novel.episodes.push(ne); addedNow.add(ne.id); added++;
     } else if(ep.kzImport && ep.kzImport.key === p.key){
       // 前にこの仕組みで入れた話：中身か見た目が変わった新しい版なら入れ替える（手で直した話は、聞いて「上書き」を選んだときだけ）
       if(ep.id === state.currentEpisodeId){ skipped++; kzDefer(p); return; } // いま開いている話は入れ替えない（話を閉じたら入れる）
@@ -6663,7 +6676,7 @@ function kzImportInto(novelId, list, overwriteOthers, overwriteEdited){
       }
     } else if(!ep.charCount){
       ep.title = kzEpTitle(p.title); ep.pages = pages; ep.charCount = cc; ep.kzImport = mark; ep.date = new Date().toISOString(); added++;
-    } else if(overwriteOthers && ep.id !== state.currentEpisodeId){
+    } else if(overwriteOthers === true && ep.id !== state.currentEpisodeId){
       ep.title = kzEpTitle(p.title); ep.pages = pages; ep.charCount = cc; ep.kzImport = mark; ep.date = new Date().toISOString(); updated++;
     } else skipped++;
     acks.push({ key: p.key, n: p.n || 0, h: p.h || '', sig: p.sig || '' });
@@ -6719,7 +6732,7 @@ async function kzReceive(eps){
       const nv = state.currentNovelId === id && state.novel ? state.novel : state.library.find(n => n.id === id);
       total += g.eps.length;
       if(!nv) return;
-      g.eps.forEach(p => { const num = kzEpNum(p); const e = nv.episodes.find(x => x.number === num); if(e && e.charCount > 0 && !(e.kzImport && e.kzImport.key === p.key)){ conflictNums.push(num); conflictNovels.add(nv); } });
+      g.eps.forEach(p => { if(kzEpByKey(nv, p)) return; const num = kzEpNum(p); const e = nv.episodes.find(x => x.number === num); if(e && e.charCount > 0 && !(e.kzImport && e.kzImport.key === p.key)){ conflictNums.push(num); conflictNovels.add(nv); } });
     });
     let overwrite = false;
     if(conflictNums.length){
@@ -6730,7 +6743,7 @@ async function kzReceive(eps){
         return;
       }
       // 上書きする本は、先にバックアップ
-      if(overwrite) for(const nv of conflictNovels){ try{ await autoBackup(JSON.parse(JSON.stringify(nv)), true, true); }catch(_){} }
+      if(overwrite === true) for(const nv of conflictNovels){ try{ await autoBackup(JSON.parse(JSON.stringify(nv)), true, true); }catch(_){} }
     }
     // 手で直した話に、新しい版（中身か見た目が変わった版）が届いたとき：まとめて1回だけ聞く
     const editedNums = [], editedNovels = new Set();
@@ -6738,7 +6751,7 @@ async function kzReceive(eps){
       const nv = state.currentNovelId === id && state.novel ? state.novel : state.library.find(n => n.id === id);
       if(!nv) return;
       g.eps.forEach(p => {
-        const e = nv.episodes.find(x => x.number === kzEpNum(p));
+        const e = kzEpByKey(nv, p) || nv.episodes.find(x => x.number === kzEpNum(p));
         if(!e || !e.kzImport || e.kzImport.key !== p.key || e.id === state.currentEpisodeId || kzUntouched(e)) return;
         const np = [{ paras: kzItemsToParas(kzItemsFromData(p.data || {}), stdFont(nv)) }];
         if(kzSameAsImported(e, np, p.sig) || (p.sig && e.kzImport.dv === 2 && e.kzImport.dec === String(p.sig))) return; // 前に入れた版と同じ・前に「残す」にした版：聞かない
@@ -6751,8 +6764,9 @@ async function kzReceive(eps){
       if(overwriteEdited) for(const nv of editedNovels){ try{ await autoBackup(JSON.parse(JSON.stringify(nv)), true, true); }catch(_){} }
     }
     let added = 0, updated = 0, skipped = 0;
+    const addedNow = new Set();
     for(const [id, g] of todo){
-      const r = kzImportInto(id, g.eps, overwrite, overwriteEdited);
+      const r = kzImportInto(id, g.eps, overwrite, overwriteEdited, addedNow);
       if(!r) continue;
       acks.push(...r.acks); added += r.added; updated += r.updated; skipped += r.skipped;
     }
