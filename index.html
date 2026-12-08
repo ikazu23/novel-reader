@@ -23752,11 +23752,14 @@ init();
       const SocialLogin = window.Capacitor.Plugins && window.Capacitor.Plugins.SocialLogin;
       if (!SocialLogin) { console.warn('SocialLogin plugin not found'); return; }
 
+      // iPhone版：iOS用のクライアントID（公開してよいもの。シークレットはない）。serverAuthCode は「ウェブ」のIDあてにもらい、Android と同じく Worker で交換する
+      const GDRIVE_IOS_CLIENT_ID = '1065503937621-c3s19u93r7g0nhjd8d858q3kftdm60ts.apps.googleusercontent.com';
+      const isIOS = !!(window.Capacitor.getPlatform && window.Capacitor.getPlatform() === 'ios');
       SocialLogin.initialize({
-        google: {
+        google: Object.assign({
           webClientId: GDRIVE_CLIENT_ID, // Worker と同じ「ウェブ」クライアントID
           mode: 'offline'               // serverAuthCode をもらうモード
-        }
+        }, isIOS ? { iOSClientId: GDRIVE_IOS_CLIENT_ID, iOSServerClientId: GDRIVE_CLIENT_ID } : {})
       });
 
       window.gdriveSignIn = async function() {

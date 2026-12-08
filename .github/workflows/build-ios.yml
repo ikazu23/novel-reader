@@ -19,8 +19,8 @@ jobs:
         working-directory: mobile-app
         run: |
           npm install
-          # iPhone版ではまだ使わないもの（Googleログイン・ネイティブ読み上げ）は外す
-          npm uninstall @capgo/capacitor-social-login @capacitor-community/text-to-speech || true
+          # iPhone版ではまだ使わないもの（ネイティブ読み上げ）は外す
+          npm uninstall @capacitor-community/text-to-speech || true
           npm install @capacitor/ios@^6.1.0
           npx cap add ios
           npx cap sync ios
