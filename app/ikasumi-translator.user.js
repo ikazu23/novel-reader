@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.28
+// @version      10.6.30
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -612,6 +612,7 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   //   <html data-kztl-work="作品ID" data-kztl-title="作品名" data-kztl-ep="話ID" data-kztl-ep-title="話のタイトル">
   //   本文の入れ物には data-kztl-body
   const mark = () => document.documentElement.dataset;
+  const onKzNovel = () => location.host === 'ikazu23.github.io' || !!mark().kztlEp; // イカ墨ノベルの画面か
   const pageTitle = () => {
     const d = mark();
     return d.kztlWork ? [d.kztlTitle, d.kztlEpTitle].filter(Boolean).join(' ') || document.title : document.title;
@@ -1244,6 +1245,9 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
 
   const THINK_LEVELS = ['low', 'medium', 'high', 'xhigh'];
   // 「モデル|考える量」→ 実際に使えた考える量（空＝指定なし）。ページを開き直しても覚えておく
+  // Gemini 4 以降：キャッシュ書き込みは入力の1.25倍（2027/1/12〜）。同じ前置きを5分以内に使い回さない送り方では書き込みを止める
+  // （「cacheControl を知らない」と言われたモデルは覚えておき、次から付けない）
+  const cacheCtlBad = new Set((() => { try { return GM_getValue('cacheCtlBad', []) || []; } catch { return []; } })());
   const thinkFix = new Map(Object.entries((() => { try { return GM_getValue('thinkFix', {}) || {}; } catch { return {}; } })()));
   async function llm(c, system, user, modelOverride, onText) {
     const model = modelOverride || c.model.trim() || MODELS[c.provider];
@@ -1268,17 +1272,26 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       const safetySettings = c.adult ? ['HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_HATE_SPEECH',
         'HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_DANGEROUS_CONTENT'].map(category => ({ category, threshold: 'BLOCK_NONE' })) : undefined;
       const key = c.key;
+      let noCache = /gemini-([4-9]|\d\d)/.test(model) && !(user && typeof user === 'object' && user.keepCache) && !cacheCtlBad.has(model);
       const call = () => req(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`,
         { 'x-goog-api-key': key }, {
           systemInstruction: { parts: [{ text: system }] },
           contents: [{ role: 'user', parts: [{ text: flat }] }],
           generationConfig: gc,
           safetySettings,
+          ...(noCache ? { cacheControl: { mode: 'OFF' } } : {}),
         }, { parse: parseGemini, onText });
       let j;
       try { j = await call(); }
       catch (e) {
-        if (!(/^400/.test(e.message) && /think/i.test(e.message)) || !gc.thinkingConfig) throw e;
+        if (noCache && /^400/.test(e.message) && /cache_?control/i.test(e.message)) {
+          noCache = false; cacheCtlBad.add(model);
+          try { GM_setValue('cacheCtlBad', [...cacheCtlBad]); } catch { /* 覚えられなくても動く */ }
+          try { j = await call(); } catch (e2) { e = e2; }
+          if (j) e = null;
+        }
+        if (e && (!(/^400/.test(e.message) && /think/i.test(e.message)) || !gc.thinkingConfig)) throw e;
+        if (e) {
         // 使えない考える量なら、近い量で再送（次からは最初からその量で送る）：minimal→low、xhigh→high、それ以外は指定なし
         if (gc.thinkingConfig.thinkingLevel === 'minimal') gc.thinkingConfig = { thinkingLevel: 'low' };
         else if (gc.thinkingConfig.thinkingLevel === 'xhigh') gc.thinkingConfig = { thinkingLevel: 'high' };
@@ -1286,6 +1299,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
         thinkFix.set(tk, gc.thinkingConfig?.thinkingLevel || '');
         try { GM_setValue('thinkFix', Object.fromEntries(thinkFix)); } catch { /* 覚えられなくても動く */ }
         j = await call();
+        }
       }
       if (j.err) throw new Error((j.err.code || 500) + ': ' + (j.err.message || 'error'));
       if (j.block) throw new Error('BLOCKED: ' + j.block);
@@ -2061,6 +2075,10 @@ ${bodyHtml}
         const tag = ch.tagName;
         if (tag === 'BR') { out += '<br>'; continue; }
         if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+        if (onKzNovel() && ch.classList) { // イカ墨ノベルの単語帳の下線・単語メモの印は、原文の装飾として写さない
+          if (ch.classList.contains('ko-note-mark')) continue;
+          if (ch.classList.contains('kw')) { out += walk(ch, base); continue; }
+        }
         const cs = getComputedStyle(ch);
         if (cs.display === 'none' || cs.visibility === 'hidden') continue;
         if (tag === 'IMG') { out += inlineImgHtml(ch); continue; }
@@ -2145,6 +2163,7 @@ ${bodyHtml}
       const ref = par > 1 ? (k ? out[0] : '') : out.slice(0, k).join('\n\n');
       const user = buildUser(c, whole, ref, par > 1 ? 'この話の冒頭の訳文' : '直前までの訳文の末尾',
         chunks[k].map(i => paras[i]).join('\n\n'));
+      user.keepCache = chunks.length > 1; // 分けて送るときだけ共通部分をキャッシュに残す（2回目以降が95%引き）
       try {
         const onText = part => {
           if (out.slice(0, k).some(t => t == null)) return; // 前の塊が終わっていなければ表示しない
@@ -2200,7 +2219,7 @@ ${bodyHtml}
   // モデルが「原文 -> 訳文」や原文の繰り返しを返したときに原文部分を取り除く
   function clean(t, src = '') {
     if (t == null) return t;
-    t = stripGloss(t.trim());
+    t = stripGloss(dropBrokenTags(t.trim()));
     if (src && t.startsWith(src) && t.length > src.length) t = t.slice(src.length).replace(/^\s*(?:->|→|⇒|=>)?\s*/, '');
     const parts = t.split(/\s*(?:->|→|⇒)\s*/);
     if (parts.length > 1 && (curLang() === 'ko' ? ko(parts[0]) > 0 : leftIn(parts[0]) > 0)) {
@@ -2208,6 +2227,10 @@ ${bodyHtml}
       if (ko(rest) < ko(parts[0]) / 2) t = rest.trim();
     }
     return t;
+  }
+  // 崩れた装飾の目印（<2/ や </t3 など）は文字として出さずに消す。正しい目印・<3 のような顔文字・<スキル> のようなかっこは残す
+  function dropBrokenTags(t) {
+    return String(t).replace(/<\/?t?\d{1,3}\/?>?/g, m => (/^<\/?t\d+\/?>$/.test(m) || !/[t\/]/.test(m) ? m : ''));
   }
   // 「韓国語（日本語訳）」の形で返ってきたら訳の部分だけ残す
   const KO_GLOSS = /((?:[\u4E00-\u9FFF](?=[\uAC00-\uD7A3]))?[\uAC00-\uD7A3][\uAC00-\uD7A3\u3130-\u318F0-9A-Za-z\s.,!?~·…'"\-]*?)\s*[（(]([^）)\uAC00-\uD7A3]+)[）)]/g;
@@ -2270,6 +2293,11 @@ ${bodyHtml}
         const tag = ch.tagName;
         if (tag === 'BR' || tag === 'WBR') { out += ' '; continue; }
         if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+        // イカ墨ノベルの単語帳の下線（.kw）は装飾ではないので、ただの文字として送る。単語メモの印は訳す文字に入れない
+        if (onKzNovel() && ch.classList) {
+          if (ch.classList.contains('ko-note-mark')) continue;
+          if (ch.classList.contains('kw')) { out += walk(ch); continue; }
+        }
         const cs = getComputedStyle(ch);
         if (cs.display === 'none' || cs.visibility === 'hidden') continue;
         if (!isReadable(ch) || (cs.opacity !== '' && +cs.opacity === 0)) continue; // 見えない文字は入れない
@@ -2503,10 +2531,13 @@ ${bodyHtml}
     const words = String(stripTags(String(src))).trim().split(/\s+/).length; // 「ㅋㅋㅋㅋ」のような繰り返しは、短く訳しても正しいので見ない
     return b > a * 4 + 20 || (h >= 15 && words >= 4 && b < h * 0.3);
   };
-  // 前の訳より今度の訳のほうがよいか（韓国語が少ない、または同じでずれが直った）
-  const betterTr = (t, old, src) => old == null || leftIn(t, src) < leftIn(old, src) || (leftIn(t, src) <= leftIn(old, src) && oddLen(old, src) && !oddLen(t, src));
-  // 韓国語が残っている（または訳が抜けた・ずれた）段落か
-  const needsFix = (t, src) => t == null || leftIn(t, src) > 0 || oddLen(t, src);
+  // 日本語にくっついた韓国語が1文字だけ漏れた（「だろうか있」）。韓国語→日本語のときだけ。原文の文字化けを写したものは見ない
+  const JA_KO = /[\u3040-\u30FF\u4E00-\u9FFF][\uAC00-\uD7A3]|[\uAC00-\uD7A3][\u3040-\u30FF\u4E00-\u9FFF]/;
+  const strayKo = (t, src) => t != null && !OUT_X && curLang() === 'ko' && JA_KO.test(stripTags(String(src ? dropGlitch(t, src) : t)));
+  // 前の訳より今度の訳のほうがよいか（韓国語が少ない、または同じでずれ・1文字の漏れが直った）
+  const betterTr = (t, old, src) => old == null || leftIn(t, src) < leftIn(old, src) || (leftIn(t, src) <= leftIn(old, src) && ((oddLen(old, src) && !oddLen(t, src)) || (strayKo(old, src) && !strayKo(t, src) && !oddLen(t, src))));
+  // 韓国語が残っている（または訳が抜けた・ずれた・1文字漏れた）段落か
+  const needsFix = (t, src) => t == null || leftIn(t, src) > 0 || oddLen(t, src) || strayKo(t, src);
 
   // 韓国語が残った段落だけ、小さく分けて最大2回まで訳し直す
   async function fixLeftovers(c, els, srcs, tr, whole, ref, skip) {
@@ -3570,6 +3601,7 @@ ${body}</main></body></html>`;
       const ref = par > 1 ? (k ? joinIdx(chunks[0]) : '') : joinIdx(chunks.slice(0, k).flat());
       const user = buildUser(c, whole, ref, par > 1 ? 'この話の冒頭の訳文' : '直前までの訳文の末尾',
         chunks[k].map(i => `[[${i + 1}]] ${srcs[i]}`).join('\n\n'));
+      user.keepCache = chunks.length > 1; // 分けて送るときだけ共通部分をキャッシュに残す（2回目以降が95%引き）
       let res;
       try {
         // 訳し終わった段落から順に、その場でページに反映する
