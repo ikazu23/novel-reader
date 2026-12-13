@@ -613,6 +613,10 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   //   本文の入れ物には data-kztl-body
   const mark = () => document.documentElement.dataset;
   const onKzNovel = () => location.host === 'ikazu23.github.io' || !!mark().kztlEp; // イカ墨ノベルの画面か
+  // イカ墨ノベルが本文に付ける飾り：単語帳の下線（kw）・知らない単語の色（ko-new）・自分の訳がまだの段落のうす字（ko-untr）・検索の色（sh）は
+  // 本の装飾ではないので、ただの文字として扱う。単語メモの印（ko-note-mark）・自分の訳の欄（ko-tr）は訳す文字に入れない
+  const KZN_PLAIN = ['kw', 'ko-new', 'ko-untr', 'sh'];
+  const KZN_SKIP = ['ko-note-mark', 'ko-tr', 'ko-tr-input'];
   const pageTitle = () => {
     const d = mark();
     return d.kztlWork ? [d.kztlTitle, d.kztlEpTitle].filter(Boolean).join(' ') || document.title : document.title;
@@ -2076,8 +2080,8 @@ ${bodyHtml}
         if (tag === 'BR') { out += '<br>'; continue; }
         if (tag === 'SCRIPT' || tag === 'STYLE') continue;
         if (onKzNovel() && ch.classList) { // イカ墨ノベルの単語帳の下線・単語メモの印は、原文の装飾として写さない
-          if (ch.classList.contains('ko-note-mark')) continue;
-          if (ch.classList.contains('kw')) { out += walk(ch, base); continue; }
+          if (KZN_SKIP.some(c => ch.classList.contains(c))) continue;
+          if (KZN_PLAIN.some(c => ch.classList.contains(c))) { out += walk(ch, base); continue; }
         }
         const cs = getComputedStyle(ch);
         if (cs.display === 'none' || cs.visibility === 'hidden') continue;
@@ -2295,8 +2299,8 @@ ${bodyHtml}
         if (tag === 'SCRIPT' || tag === 'STYLE') continue;
         // イカ墨ノベルの単語帳の下線（.kw）は装飾ではないので、ただの文字として送る。単語メモの印は訳す文字に入れない
         if (onKzNovel() && ch.classList) {
-          if (ch.classList.contains('ko-note-mark')) continue;
-          if (ch.classList.contains('kw')) { out += walk(ch); continue; }
+          if (KZN_SKIP.some(c => ch.classList.contains(c))) continue;
+          if (KZN_PLAIN.some(c => ch.classList.contains(c))) { out += walk(ch); continue; }
         }
         const cs = getComputedStyle(ch);
         if (cs.display === 'none' || cs.visibility === 'hidden') continue;
