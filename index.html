@@ -18547,6 +18547,160 @@ document.addEventListener('visibilitychange', () => { if(document.visibilityStat
 window.addEventListener('pagehide', () => { if(_kzmDirty) kzmFlush(); });
 /* ══════ マーカーここまで ══════ */
 
+/* ══════ 本のバックアップ（JSON）を、話の範囲を選んで保存（本編と外伝を分ける など） ══════ */
+(function(){
+  if (window.__kzJsonRange) return; window.__kzJsonRange = true;
+  const origExport = window.exportAsJson, origImport = window.handleJsonImport;
+  const SIDE = /외전|外伝|番外|특별편|특별 외전|side ?story/i;
+  const h = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  function addStyle(){
+    if (document.getElementById('kzjr-style')) return;
+    const st = document.createElement('style'); st.id = 'kzjr-style';
+    st.textContent = `
+#kzjr-ov{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:10050}
+#kzjr{position:fixed;left:0;right:0;bottom:0;z-index:10051;background:var(--bg,#fff);color:var(--text,#222);border-radius:16px 16px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));box-shadow:0 -4px 20px rgba(0,0,0,.15);max-width:560px;margin:0 auto;font-size:14px}
+#kzjr h3{margin:0 0 4px;font-size:16px}
+#kzjr .sub{opacity:.7;font-size:12px;margin-bottom:12px}
+#kzjr .row{display:flex;align-items:center;gap:8px;margin:8px 0}
+#kzjr input[type=number]{width:84px;padding:8px;border:1px solid rgba(128,128,128,.4);border-radius:8px;font-size:15px;background:transparent;color:inherit}
+#kzjr .ttl{font-size:12px;opacity:.75;margin:2px 0 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#kzjr .btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+#kzjr button{flex:1 1 auto;padding:10px 12px;border-radius:10px;border:1px solid rgba(0,128,128,.5);background:transparent;color:#008080;font-size:14px}
+#kzjr button.main{background:#008080;color:#fff;border-color:#008080}
+#kzjr .quick{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 8px}
+#kzjr .quick button{flex:1 1 40%;font-size:13px;padding:8px}`;
+    document.head.appendChild(st);
+  }
+  function closeSheet(){ ['kzjr', 'kzjr-ov'].forEach(id => { const e = document.getElementById(id); if (e) e.remove(); }); }
+
+  function epTitle(ep, i){ return (i + 1) + '話：' + (ep && ep.title || ''); }
+
+  // 範囲を選ぶシート
+  function openSheet(){
+    addStyle(); closeSheet();
+    const eps = state.novel.episodes || [], N = eps.length;
+    const side = eps.findIndex(e => SIDE.test(e && e.title || ''));
+    const ov = document.createElement('div'); ov.id = 'kzjr-ov'; ov.onclick = closeSheet;
+    const el = document.createElement('div'); el.id = 'kzjr';
+    el.innerHTML = `<h3>この本をバックアップ用に保存</h3>
+<div class="sub">全部か、話の範囲を選んで保存できます（全${N}話）</div>
+${side > 0 ? `<div class="quick"><button data-q="main">本編だけ（1〜${side}話）</button><button data-q="side">外伝から（${side + 1}〜${N}話）</button></div>` : ''}
+<div class="row"><input type="number" id="kzjr-from" min="1" max="${N}" value="1"> 話から <input type="number" id="kzjr-to" min="1" max="${N}" value="${N}"> 話まで</div>
+<div class="ttl" id="kzjr-t1"></div><div class="ttl" id="kzjr-t2"></div>
+<div class="btns"><button data-a="all">全部を保存</button><button class="main" data-a="range">この範囲を保存</button></div>`;
+    document.body.appendChild(ov); document.body.appendChild(el);
+    const f = el.querySelector('#kzjr-from'), t = el.querySelector('#kzjr-to');
+    const clamp = v => Math.min(N, Math.max(1, parseInt(v, 10) || 1));
+    const show = () => {
+      el.querySelector('#kzjr-t1').textContent = '最初：' + epTitle(eps[clamp(f.value) - 1], clamp(f.value) - 1);
+      el.querySelector('#kzjr-t2').textContent = '最後：' + epTitle(eps[clamp(t.value) - 1], clamp(t.value) - 1);
+    };
+    f.oninput = t.oninput = show; show();
+    el.querySelectorAll('[data-q]').forEach(b => b.onclick = () => {
+      if (b.dataset.q === 'main') { f.value = 1; t.value = side; } else { f.value = side + 1; t.value = N; }
+      show();
+    });
+    el.querySelector('[data-a="all"]').onclick = () => { closeSheet(); origExport(); };
+    el.querySelector('[data-a="range"]').onclick = () => {
+      let a = clamp(f.value), b = clamp(t.value); if (a > b) [a, b] = [b, a];
+      closeSheet();
+      if (a === 1 && b === N) origExport(); else exportRange(a, b);
+    };
+  }
+
+  async function saveJson(fileName, json){
+    const b64 = btoa(unescape(encodeURIComponent(json)));
+    if (await saveAndShareFile(fileName, b64, true)) return true;
+    try {
+      const file = new File([json], fileName, { type: 'application/json' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: fileName }); return true; }
+    } catch (e) { if (e && e.name === 'AbortError') return null; }
+    try {
+      const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      const a = document.createElement('a'); a.href = url; a.download = fileName;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+      return true;
+    } catch (_) {}
+    return false;
+  }
+
+  // 範囲の話だけを入れたバックアップ（本の情報はそのまま。読み込むときに「この本に戻す」ができるよう目印を付ける）
+  async function exportRange(a, b){
+    try {
+      if (state.editMode && state.curPage != null) { try { syncEditorToState(state.curPage); } catch (_) {} syncCurrentEpisode(); }
+      const nv = JSON.parse(JSON.stringify(state.novel));
+      const total = (nv.episodes || []).length;
+      nv.episodes = nv.episodes.slice(a - 1, b);
+      nv._kzPart = { from: a, to: b, total };
+      const data = { app: 'novel-reader', version: 1, exportedAt: new Date().toISOString(), novel: nv };
+      const imgNames = new Set();
+      nv.episodes.forEach(ep => (ep.pages || []).forEach(pg => (pg.paras || []).forEach(pa => { if (pa.type === 'image' && pa.imgName) imgNames.add(pa.imgName); })));
+      if (imgNames.size) { data.images = {}; for (const n of imgNames) { try { const d = await imgDbGet(n); if (d) data.images[n] = d; } catch (_) {} } }
+      const safe = (state.novel.title || 'novel').replace(/[\\/:*?"<>|]/g, '_');
+      const r = await saveJson(`${safe}_${a}-${b}話.json`, JSON.stringify(data, null, 2));
+      if (r === null) return;
+      showToast(r ? `${a}〜${b}話を保存しました` : 'エクスポートに失敗しました');
+    } catch (e) { console.warn('exportRange:', e); try { showToast('エクスポートに失敗しました'); } catch (_) {} }
+  }
+
+  window.exportAsJson = async function(){
+    if (!state.novel) return origExport();
+    if ((state.novel.episodes || []).length < 2) return origExport();
+    openSheet();
+  };
+
+  // 範囲だけのバックアップを読み込むとき：同じ本があれば「この本に戻す（その範囲の話だけ置き換え・足す）」ができる。
+  // 上書きで本ごと置き換えて、範囲の外の話が消えないようにする
+  window.handleJsonImport = async function(event){
+    const input = event.target, file = input.files && input.files[0];
+    let data = null;
+    try { data = file ? JSON.parse(await file.text()) : null; } catch (_) { data = null; }
+    const imp = data && data.novel && typeof data.novel === 'object' ? data.novel : null;
+    if (!imp || !imp._kzPart || !Array.isArray(imp.episodes)) return origImport(event);
+    try {
+      const part = imp._kzPart; delete imp._kzPart;
+      const lib = state.library || [];
+      const ex = lib.find(n => n.id === imp.id);
+      const saveImgs = async () => {
+        if (data.images && typeof data.images === 'object') for (const [n, d] of Object.entries(data.images)) {
+          if (typeof d === 'string' && d.startsWith('data:image/')) { try { await imgDbSave(n, d); } catch (_) {} }
+        }
+      };
+      const now = new Date().toISOString();
+      if (ex && confirm(`「${ex.title || ''}」の${part.from}〜${part.to}話のバックアップです。\n[OK] この本に戻す（同じ話は置き換え、ほかの話はそのまま）\n[キャンセル] 新しい本として追加`)) {
+        const eps = ex.episodes || (ex.episodes = []);
+        const pos = new Map(eps.map((e, i) => [e.id, i]));
+        let rep = 0, add = 0;
+        for (const ep of imp.episodes) {
+          if (pos.has(ep.id)) { eps[pos.get(ep.id)] = ep; rep++; continue; }
+          const num = Number(ep.number);
+          let at = eps.length;
+          if (isFinite(num)) { const j = eps.findIndex(e => Number(e.number) > num); if (j >= 0) at = j; }
+          eps.splice(at, 0, ep); add++;
+          pos.clear(); eps.forEach((e, i) => pos.set(e.id, i));
+        }
+        ex.updatedAt = now;
+        await saveImgs(); await libDbPut(ex);
+        showToast(`「${ex.title || ''}」に戻しました（置き換え${rep}話・追加${add}話）`);
+      } else {
+        imp.id = 'novel-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+        imp.title = (imp.title || 'インポート') + `（${part.from}〜${part.to}話）`;
+        imp.updatedAt = now; if (!imp.createdAt) imp.createdAt = now;
+        state.library.push(imp);
+        await saveImgs(); await libDbPut(imp);
+        showToast(`「${imp.title}」を追加しました`);
+      }
+      if (state.editMode) exitEditMode();
+      state.currentNovelId = null; state.currentEpisodeId = null; state.novel = null;
+      showLibrary(); if (typeof renderLibrary === 'function') renderLibrary();
+    } catch (e) {
+      console.warn('handleJsonImport(range):', e);
+      try { showToast('インポートに失敗しました：' + (e.message || '不明なエラー')); } catch (_) {}
+    } finally { input.value = ''; }
+  };
+})();
+
 function setupDoubleTap(){
   let lastTap=0;
   const vp=$.viewport;
