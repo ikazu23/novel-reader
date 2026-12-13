@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.30
+// @version      10.6.32
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -1531,6 +1531,8 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   }
   const oldSheetKey = () => 'sheet:' + location.host + ':' + document.title.replace(/\d+/g, '#').replace(/\s+/g, ' ').trim();
   const sheetKey = () => 'sheet:' + workKey();
+  // メモが上限を超えたら、行の途中ではなく行の区切りで切る（1行まるごと残すか消すか）
+  const cutLines = (t, max) => { if (t.length <= max) return t; let o = ''; for (const ln of t.split('\n')) { if ((o ? o.length + 1 : 0) + ln.length > max) break; o += (o ? '\n' : '') + ln; } return o || t.slice(0, max); };
   const getSheet = () => {
     let v = GM_getValue(sheetKey(), '');
     if (!v) { // 前のバージョンの保存場所から引き継ぐ
@@ -1607,13 +1609,15 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       + `Only characters and recurring proper nouns, up to 50 lines. Keep existing entries unless they conflict. Output only the notes.` : `【現在のメモ】\n${old || '（なし）'}\n\n【今回の話の原文】\n${src.slice(0, 30000)}\n\n【今回の訳文】\n${trText.slice(0, 30000)}\n\n`
       + `今回の訳文で実際に使われた訳し方に合わせて、メモを更新した全文を出力してください。\n`
       + `人物は1行に「原語=訳語｜性別｜一人称｜話し方・呼び方・関係」、用語は「原語=訳語｜用語｜短い説明」。\n`
+      + (curLang() === 'ko' ? `一人称は原文の言葉ごとに書く（例：나=俺／저=僕）。原文で나と저（우리と저희）を使い分ける人物は両方書き、片方しか使わない人物はその1つだけ書く。\n` : '')
       + `話し方は「タメ口」「敬語」と決めつけず、相手ごとに書く（例：ユハンには敬語、弟にはタメ口）。誰に対しても同じときだけ1語でよい。\n`
-      + `登場人物と繰り返し出る固有名詞だけ、最大50行。既存の項目は矛盾がない限り変えない。メモ本文のみ出力。`;
+      + `1人1行・120字くらいまで。話し方は相手（またはグループ）ごとに「敬語／丁寧語／タメ口」と呼び方（二人称・呼び名）だけを書き、語尾の例（〜ですね、〜だろ など）は並べない。肩書き・異名は1〜2個まで。長すぎる既存の項目は、訳名・一人称・呼び方を変えずに短くまとめ直す。\n`
+      + `登場人物と繰り返し出る固有名詞だけ、最大50行・全体で5000字以内。既存の項目は矛盾がない限り変えない（短くまとめ直すのはよい）。メモ本文のみ出力。`;
     try {
       const sm = c.sheetModel.trim() || SHEET_MODELS[c.provider];
       const models = sm ? [sm, ...modelList(c)] : modelList(c); // 安いモデルが使えなければ翻訳用のモデルで
       const res = await withRetry(m => llm(c, OUT_ZH ? `你是一名编辑，负责维护将${LZ().novel}翻译成中文所用的人物和术语笔记。` : OUT_EN ? `You are an editor who maintains character and term notes for translating ${LE().novel} into English.` : `あなたは${L().novel}を日本語に訳すための人物・用語メモを管理する編集者です。`, user, m), models, () => {});
-      const sheet = res.replace(/^```\w*\n?|```$/g, '').trim().slice(0, 6000);
+      const sheet = cutLines(res.replace(/^```\w*\n?|```$/g, '').trim(), 6000);
       if (sheet) GM_setValue(k, sheet);
     } catch { /* メモの更新に失敗しても翻訳には影響しない */ }
   }
@@ -1626,7 +1630,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     if (sn) user += `【訳し方（必ず従う）】\n${sn}\n\n`;
     if (c.glossary.trim()) user += `【用語集（原語=訳語）】\n${c.glossary.trim()}\n\n`;
     const sheet = getSheet();
-    if (sheet) user += `【この作品の人物・用語メモ（訳語・一人称・呼び方はこれに合わせる。ただし敬語かタメ口かは、メモではなく毎回原文の言い方に合わせる。例：韓国語の습니다体は丁寧語。요で終わる해요体も丁寧語なので、柔らかめの「です・ます」（〜ですよ、〜ますね）にして「〜だよ」「〜じゃん」にはしない。반말はタメ口）】\n${sheet}\n\n`;
+    if (sheet) user += `【この作品の人物・用語メモ（訳語・一人称・呼び方はこれに合わせる。${curLang() === 'ko' ? '一人称が「나=俺／저=僕」のように原文の言葉ごとに書いてある人物は、その人物の台詞が나なら前、저なら後ろを使う（우리／저희も同じ）。' : ''}ただし敬語かタメ口かは、メモではなく毎回原文の言い方に合わせる。例：韓国語の습니다体は丁寧語。요で終わる해요体も丁寧語なので、柔らかめの「です・ます」（〜ですよ、〜ますね）にして「〜だよ」「〜じゃん」にはしない。반말はタメ口）】\n${sheet}\n\n`;
     const tail = prevTail();
     if (tail) user += `【この作品の前に読んだ話の最後の訳文（話の続きとして、文体・呼称・一人称をそろえる。ここは訳さない）】\n${tail}\n\n`;
     if (whole) user += `【${wholeLabel || 'この話の原文全体'}（文脈把握用。ここは訳さない）】\n${whole}\n\n`;
@@ -4044,7 +4048,7 @@ ${body}</main></body></html>`;
           <label>全作品共通の固定訳（1行に「原語=訳語」） <textarea name="wt_g" placeholder="例：&#10;김독자=キム・ドクチャ"></textarea></label>
           <label class="check"><input type="checkbox" name="wt_am"> 訳した内容から作品メモを自動で更新</label>
           <div class="wt-work">
-            <label><span class="wt-wn">この作品のメモ</span>（人物の訳名・性別・一人称・口調、用語） <textarea name="wt_memo" placeholder="김독자=キム・ドクチャ｜男｜俺｜ぶっきらぼう"></textarea></label>
+            <label><span class="wt-wn">この作品のメモ</span>（人物の訳名・性別・一人称・口調、用語） <textarea name="wt_memo" placeholder="김독자=キム・ドクチャ｜男｜나=俺／저=僕｜ぶっきらぼう"></textarea></label>
             <div class="hint wt-memost"></div>
             <label>これまでのあらすじ（自動。直してもOK） <textarea name="wt_story"></textarea></label>
             <div class="row"><button data-a="wt-memoNow">今すぐメモを更新</button><button data-a="wt-wex">この作品を書き出す</button><button data-a="wt-wclr">この作品の記録を消す</button></div>
@@ -5499,13 +5503,15 @@ ${w.story || '（なし）'}
 === メモ ===
 今回の訳で実際に使われた訳し方に合わせて更新したメモの全文。
 人物は1行に「原語=訳語｜性別｜一人称｜話し方・呼び方・関係」、用語は「原語=訳語｜用語｜短い説明」。
-登場人物と繰り返し出る固有名詞だけ、最大50行。分からない欄は「?」。既存の項目は矛盾がない限り変えない。
+原文が韓国語なら、一人称は原文の言葉ごとに書く（例：나=俺／저=僕）。原文で나と저（우리と저희）を使い分ける人物は両方書き、片方しか使わない人物はその1つだけ書く。
+1人1行・120字くらいまで。話し方は相手（またはグループ）ごとに「敬語／丁寧語／タメ口」と呼び方（二人称・呼び名）だけを書き、語尾の例（〜ですね、〜だろ など）は並べない。肩書き・異名は1〜2個まで。長すぎる既存の項目は、訳名・一人称・呼び方を変えずに短くまとめ直す。
+登場人物と繰り返し出る固有名詞だけ、最大50行・全体で5000字以内。分からない欄は「?」。既存の項目は矛盾がない限り変えない（短くまとめ直すのはよい）。
 === あらすじ ===
 これまでのあらすじに今回の内容を足して、${S.target}で400字以内にまとめ直したもの。直近の出来事と、今どういう状況・関係で話が終わっているかを必ず含める。`;
       const res = await geminiRaw([{ text: prompt }], { temperature: 0.2, maxOutputTokens: 5000 });
       const clean = res.replace(/^```\w*\n?|```$/g, '').trim();
       const mm = /===\s*メモ\s*===\s*([\s\S]*?)(?:===\s*あらすじ\s*===\s*([\s\S]*))?$/.exec(clean);
-      const memo = (mm ? mm[1] : clean).trim().slice(0, 6000);
+      const memo = ((t, max) => { if (t.length <= max) return t; let o = ''; for (const ln of t.split('\n')) { if ((o ? o.length + 1 : 0) + ln.length > max) break; o += (o ? '\n' : '') + ln; } return o || t.slice(0, max); })((mm ? mm[1] : clean).trim(), 6000); // 上限を超えたら行の区切りで切る
       const story = mm && mm[2] ? mm[2].trim().slice(0, 1200) : '';
       if (!memo) throw new Error('空の返事');
       const w2 = getWork(); w2.memo = memo; if (story) w2.story = story; w2.memoAt = Date.now(); delete w2.memoErr; putWork(w2);
@@ -5892,7 +5898,7 @@ ${namesRule}- 原文がすでに${t}なら tr は原文のまま。
     // 効果音も必ず返してもらい、表示するかはこっちで決める（「効果音は含めない」と頼むと、装飾文字の文まで丸ごと落とされることがある）
     const w = getWork();
     if (w.story) p += `\n\nこれまでのあらすじ（話の流れ・人間関係を踏まえて、続き物として自然に訳す）:\n${w.story}`;
-    if (w.memo) p += `\n\nこの作品の翻訳メモ（人物の訳名・一人称・口調、用語。必ず従う）:\n${w.memo}`;
+    if (w.memo) p += `\n\nこの作品の翻訳メモ（人物の訳名・一人称・口調、用語。必ず従う。一人称が「나=俺／저=僕」の形なら、台詞の原文が나か저かで使い分ける）:\n${w.memo}`;
     if (S.glossary.trim()) p += `\n\n固定訳（必ずこの訳を使う）:\n${S.glossary.trim()}`;
     const cur = pageLines();
     const tail = cur.length < 20 ? prevTail() : [];
@@ -8169,7 +8175,7 @@ line-break:strict;overflow-wrap:anywhere;word-break:auto-phrase;white-space:pre-
   <div class="row"><input type="checkbox" id="dbg"><label for="dbg">確認モード（読んだ画像をピンクの点線、見つけた文字を青枠で表示）</label></div>
   <h3 id="wn">この作品</h3>
   <label for="memo">翻訳メモ（人物の訳名・性別・一人称・口調、用語。作品ごと）</label>
-  <textarea id="memo" style="min-height:120px" placeholder="김독자=キム・ドクチャ｜男｜俺｜ぶっきらぼう"></textarea>
+  <textarea id="memo" style="min-height:120px" placeholder="김독자=キム・ドクチャ｜男｜나=俺／저=僕｜ぶっきらぼう"></textarea>
   <div class="row"><input type="checkbox" id="am"><label for="am">訳した内容からメモを自動で更新</label></div>
   <div class="hint" id="memost"></div>
   <label for="story">これまでのあらすじ（自動。直してもOK）</label>
