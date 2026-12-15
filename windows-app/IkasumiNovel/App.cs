@@ -19,8 +19,84 @@ namespace IkasumiNovel
         static MainForm main;
         static string PipeName { get { return "IkasumiNovel-" + Environment.UserName; } }
 
+        // ── exe の中に入れた部品（WebView2 のDLL）を、最初に取り出して使えるようにする ──
+        // Main のいちばん最初に動かす（WebView2 の型を使う前に、探し方を教えておく。Main 自体は WebView2 の型にさわらない）
+        static string libDir;
+        static void SetupLibs()
+        {
+            try { PrepareLibs(); } catch { }
+            AppDomain.CurrentDomain.AssemblyResolve += (s, e) =>
+            {
+                try
+                {
+                    var name = new System.Reflection.AssemblyName(e.Name).Name;
+                    if (libDir == null || !name.StartsWith("Microsoft.Web.WebView2", StringComparison.Ordinal)) return null;
+                    var p = Path.Combine(libDir, name + ".dll");
+                    return File.Exists(p) ? System.Reflection.Assembly.LoadFrom(p) : null;
+                }
+                catch { return null; }
+            };
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        static extern bool SetDllDirectory(string path);
+
+        static void PrepareLibs()
+        {
+            var asm = System.Reflection.Assembly.GetExecutingAssembly();
+            var names = new[] { "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll" };
+            // 版ごとに別の場所へ（使っている最中のDLLを上書きしない）
+            string ver;
+            try { ver = File.GetLastWriteTimeUtc(asm.Location).Ticks.ToString("x") + "-" + new FileInfo(asm.Location).Length.ToString("x"); }
+            catch { ver = "0"; }
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IkasumiNovel", "lib", ver);
+            Directory.CreateDirectory(dir);
+            foreach (var n in names)
+            {
+                var dst = Path.Combine(dir, n);
+                if (File.Exists(dst)) continue;
+                using (var src = asm.GetManifestResourceStream("lib/" + n))
+                {
+                    if (src == null) continue;   // 部品をexeの外に置いて作った場合は、いつも通りexeの横から読む
+                    var tmp = dst + "." + System.Diagnostics.Process.GetCurrentProcess().Id + ".tmp";
+                    using (var fs = File.Create(tmp)) src.CopyTo(fs);
+                    try { File.Move(tmp, dst); } catch { try { File.Delete(tmp); } catch { } }
+                }
+            }
+            if (!File.Exists(Path.Combine(dir, "Microsoft.Web.WebView2.Core.dll"))) return;
+            libDir = dir;
+            SetDllDirectory(dir);   // WebView2Loader.dll もここから探してもらう
+            // 古い版の取り出し先は消す
+            try
+            {
+                foreach (var d in Directory.GetDirectories(Path.GetDirectoryName(dir)))
+                    if (!string.Equals(d, dir, StringComparison.OrdinalIgnoreCase)) { try { Directory.Delete(d, true); } catch { } }
+            }
+            catch { }
+        }
+
+        /// <summary>WebView2 に、取り出した WebView2Loader.dll の場所を教える（ある版だけ。なければ SetDllDirectory で探してもらう）</summary>
+        public static void TellLoaderFolder()
+        {
+            if (libDir == null) return;
+            try
+            {
+                var t = Type.GetType("Microsoft.Web.WebView2.Core.CoreWebView2Environment, Microsoft.Web.WebView2.Core");
+                var m = t != null ? t.GetMethod("SetLoaderDllFolderPath", new[] { typeof(string) }) : null;
+                if (m != null) m.Invoke(null, new object[] { libDir });
+            }
+            catch { }
+        }
+
         [STAThread]
         static void Main(string[] args)
+        {
+            SetupLibs();
+            Run(args);
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static void Run(string[] args)
         {
             DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IkasumiNovel");
             Directory.CreateDirectory(DataDir);

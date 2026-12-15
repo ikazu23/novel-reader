@@ -3,7 +3,8 @@
 ## 作り方
 1. GitHub の「Actions」→「Build Windows (PC版)」→「Run workflow」
 2. 終わったら、下の「Artifacts」の **ikasumi-novel-windows** をダウンロード
-3. 好きな場所（例：ドキュメント\イカ墨ノベル）に解凍して、`IkasumiNovel.exe` を開く
+3. 解凍すると `IkasumiNovel.exe` が1つだけ入っている。好きな場所に置いて開く（友達に渡すときも、これ1つでいい）
+   - 部品（WebView2 のDLL）は exe の中に入っていて、最初に開いたときに `%LOCALAPPDATA%\IkasumiNovel\lib` に取り出して使う
    - 「Windows によって PC が保護されました」と出たら「詳細情報」→「実行」（自分で作ったアプリなので署名がないため）
    - スタートメニューやタスクバーに置くなら、`IkasumiNovel.exe` を右クリック →「スタートにピン留めする」
 

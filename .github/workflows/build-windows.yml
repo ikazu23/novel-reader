@@ -1,4 +1,4 @@
-# PC版（Windows）を作る。できた「ikasumi-novel-windows」をダウンロードして、好きな場所に解凍し、IkasumiNovel.exe を開く
+# PC版（Windows）を作る。できた「ikasumi-novel-windows」をダウンロードして解凍し、IkasumiNovel.exe（これ1つだけ）を好きな場所に置いて開く
 name: Build Windows (PC版)
 
 on:
@@ -28,6 +28,9 @@ jobs:
         run: |
           dotnet publish windows-app/IkasumiNovel/IkasumiNovel.csproj -c Release -o out/IkasumiNovel 2>&1 | Tee-Object -FilePath build.log
           if (-not (Test-Path out/IkasumiNovel/IkasumiNovel.exe)) { throw "IkasumiNovel.exe ができませんでした" }
+          Get-ChildItem -Recurse out/IkasumiNovel | Format-Table FullName, Length
+          # 部品（DLL）は exe の中に入っているので、exe だけにする
+          Get-ChildItem out/IkasumiNovel | Where-Object { $_.Name -ne 'IkasumiNovel.exe' } | Remove-Item -Recurse -Force
           Get-ChildItem out/IkasumiNovel | Format-Table Name, Length
 
       - name: ビルドの記録（失敗したとき用）

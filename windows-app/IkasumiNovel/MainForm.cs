@@ -38,6 +38,7 @@ namespace IkasumiNovel
         {
             try
             {
+                App.TellLoaderFolder();
                 Env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(App.DataDir, "WebView2"));
                 await view.EnsureCoreWebView2Async(Env);
             }
