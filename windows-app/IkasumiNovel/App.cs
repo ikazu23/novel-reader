@@ -91,8 +91,41 @@ namespace IkasumiNovel
         [STAThread]
         static void Main(string[] args)
         {
-            SetupLibs();
-            Run(args);
+            Log("起動 " + string.Join(" ", args ?? new string[0]));
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => Fatal(e.ExceptionObject as Exception);
+            Application.ThreadException += (s, e) => Fatal(e.Exception);
+            try
+            {
+                SetupLibs();
+                Log("部品の準備：" + (libDir ?? "exeの横"));
+                Run(args);
+            }
+            catch (Exception ex) { Fatal(ex); }
+        }
+
+        /// <summary>動きの記録（%LOCALAPPDATA%\IkasumiNovel\startup.log）。困ったときに送ってもらう用</summary>
+        public static void Log(string msg)
+        {
+            try
+            {
+                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IkasumiNovel");
+                Directory.CreateDirectory(dir);
+                var p = Path.Combine(dir, "startup.log");
+                if (File.Exists(p) && new FileInfo(p).Length > 200 * 1024) File.Delete(p);
+                File.AppendAllText(p, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + "  " + msg + "\r\n", Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        static void Fatal(Exception ex)
+        {
+            Log("エラー：" + ex);
+            try
+            {
+                MessageBox.Show("イカ墨ノベルでエラーが起きました。\n\n" + (ex != null ? ex.GetBaseException().Message : "不明") +
+                    "\n\n記録：%LOCALAPPDATA%\\IkasumiNovel\\startup.log", "イカ墨ノベル", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            catch { }
         }
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -107,13 +140,20 @@ namespace IkasumiNovel
             mutex = new Mutex(true, "IkasumiNovel-single-" + Environment.UserName, out first);
             if (!first)
             {
-                SendToFirst(string.Join("\n", args));
+                Log("2つめの起動 → 開いている方に渡す");
+                if (!SendToFirst(string.Join("\n", args)))
+                {
+                    Log("開いている方が応答しない");
+                    MessageBox.Show("前に開いたイカ墨ノベルが、まだ動いたまま応答していません。\nタスクマネージャー（Ctrl＋Shift＋Esc）で「IkasumiNovel」を終了してから、もう一度開いてください。",
+                        "イカ墨ノベル", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
                 return;
             }
             RegisterScheme();
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            Log("窓を作る");
             main = new MainForm(args);
             StartPipeServer();
             Application.Run(main);
@@ -137,7 +177,7 @@ namespace IkasumiNovel
             catch { }
         }
 
-        static void SendToFirst(string msg)
+        static bool SendToFirst(string msg)
         {
             try
             {
@@ -148,8 +188,9 @@ namespace IkasumiNovel
                     c.Write(b, 0, b.Length);
                     c.Flush();
                 }
+                return true;
             }
-            catch { }
+            catch { return false; }
         }
 
         static void StartPipeServer()

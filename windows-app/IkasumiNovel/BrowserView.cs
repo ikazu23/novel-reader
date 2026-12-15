@@ -11,8 +11,9 @@ namespace IkasumiNovel
     /// <summary>
     /// リディ・カカオ・Postype・晋江・AO3・Munpia を開く画面。開いたページにイカ墨翻訳・イカ墨原文（Munpia はムンピアくんも）を差し込む。
     /// 訳した話・原文は、イカ墨ノベルと同じ保存場所に入るので、ノベルに戻ると取り込まれる。
+    /// スマホ版と同じく、イカ墨ノベルと同じ窓の中に重ねて出す（別の窓にはしない）。
     /// </summary>
-    sealed class BrowserForm : Form
+    sealed class BrowserView : UserControl
     {
         static readonly Color Teal = Color.FromArgb(0x11, 0xB8, 0xB8), TealDark = Color.FromArgb(0x0B, 0x8A, 0x8A);
         static readonly Color Ink = Color.FromArgb(0x2B, 0x3A, 0x3A), Sub = Color.FromArgb(0x6B, 0x7A, 0x7A), Rec = Color.FromArgb(0xC4, 0x61, 0x3A);
@@ -37,17 +38,14 @@ namespace IkasumiNovel
         readonly Timer tick = new Timer { Interval = 1000 };
         KzBridge bridge;
         Task initTask;
-        bool reallyClose;
         string pendingUrl;
 
-        public BrowserForm(MainForm main)
+        public BrowserView(MainForm main)
         {
             this.main = main;
-            Text = "イカ墨ノベル - サイトを開く";
-            var ic = App.AppIcon();
-            if (ic != null) Icon = ic;
             Font = new Font("Meiryo UI", 9.75f);
-            App.RestoreBounds(this, "browser", new Size(1200, 860));
+            Dock = DockStyle.Fill;
+            Visible = false;
 
             bar.GripStyle = ToolStripGripStyle.Hidden;
             bar.Padding = new Padding(6, 4, 6, 4);
@@ -92,7 +90,9 @@ namespace IkasumiNovel
             btnTr.MouseUp += (s, e) => { if (e.Button == MouseButtons.Right) Js("window.__kzLong&&window.__kzLong()"); };
             btnSrc = Btn("原文", "原文を取り出す（右クリックでメニュー）", (s, e) => TapSource());
             btnSrc.MouseUp += (s, e) => { if (e.Button == MouseButtons.Right) Js("window.__kzSrcLong&&window.__kzSrcLong()"); };
-            foreach (var it in new ToolStripItem[] { menu, gear, btnTr, btnSrc }) { it.Alignment = ToolStripItemAlignment.Right; bar.Items.Add(it); }
+            // 右の「訳す」などは、窓が狭くても隠さない（はみ出したらサイトの切り替えの方を「»」にしまう）
+            foreach (var it in new ToolStripItem[] { menu, gear, btnTr, btnSrc }) { it.Alignment = ToolStripItemAlignment.Right; it.Overflow = ToolStripItemOverflow.Never; bar.Items.Add(it); }
+            novel.Overflow = ToolStripItemOverflow.Never;
 
             view.Dock = DockStyle.Fill;
             Controls.Add(view);
@@ -101,11 +101,6 @@ namespace IkasumiNovel
 
             tick.Tick += (s, e) => LabelTick();
             Resize += (s, e) => FitAddress();
-            FormClosing += (s, e) =>
-            {
-                App.SaveBounds(this, "browser");
-                if (!reallyClose && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideToNovel(); }
-            };
             initTask = InitAsync();
         }
 
@@ -120,7 +115,7 @@ namespace IkasumiNovel
         {
             int used = 0;
             foreach (ToolStripItem it in bar.Items) if (it != address && it.Visible) used += it.Width + it.Margin.Horizontal;
-            address.Width = Math.Max(160, Math.Min(520, bar.ClientSize.Width - used - 40));
+            address.Width = Math.Max(140, Math.Min(520, bar.ClientSize.Width - used - 40));
         }
 
         async Task InitAsync()
@@ -128,7 +123,7 @@ namespace IkasumiNovel
             try { await view.EnsureCoreWebView2Async(main.Env); }
             catch (Exception ex) { Toast.Show(this, "画面の準備ができませんでした：" + ex.Message); return; }
             var core = view.CoreWebView2;
-            bridge = new KzBridge(view, false, this);
+            bridge = new KzBridge(view, false, main);
             bridge.OnBack = HideToNovel;
             core.AddHostObjectToScript("kz", new KzHost(bridge.Token));
             await core.AddScriptToExecuteOnDocumentCreatedAsync(KzInject.PcBridgeJS());
@@ -160,7 +155,7 @@ namespace IkasumiNovel
             };
             core.SourceChanged += (s, e) => MarkSite();
             core.HistoryChanged += (s, e) => btnBack.Enabled = core.CanGoBack;
-            core.DocumentTitleChanged += (s, e) => Text = (string.IsNullOrEmpty(core.DocumentTitle) ? "" : core.DocumentTitle + " - ") + "イカ墨ノベル";
+            core.DocumentTitleChanged += (s, e) => { if (Visible) main.SetTitle(core.DocumentTitle); };
             core.NavigationCompleted += (s, e) =>
             {
                 MarkSite();
@@ -177,7 +172,7 @@ namespace IkasumiNovel
                 Toast.Show(this, "ページが重すぎて止まったので、開き直しました");
                 try { core.Reload(); } catch { }
             };
-            core.ContainsFullScreenElementChanged += (s, e) => SetFullScreen(core.ContainsFullScreenElement);
+            core.ContainsFullScreenElementChanged += (s, e) => { bar.Visible = !core.ContainsFullScreenElement; main.SetFullScreen(core.ContainsFullScreenElement); };
             var first = pendingUrl ?? Prefs.Get("kzb.last") ?? Sites[0][1];
             pendingUrl = null;
             if (!first.StartsWith("http", StringComparison.Ordinal)) first = Sites[0][1];
@@ -186,11 +181,11 @@ namespace IkasumiNovel
 
         public async void ShowAndGo(string url)
         {
-            if (!Visible) Show();
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-            Activate();
+            Visible = true;
+            BringToFront();
             tick.Start();
             FitAddress();
+            if (view.CoreWebView2 != null) main.SetTitle(view.CoreWebView2.DocumentTitle);
             if (view.CoreWebView2 == null)
             {
                 if (url != null) pendingUrl = url;
@@ -203,11 +198,10 @@ namespace IkasumiNovel
         void HideToNovel()
         {
             tick.Stop();
-            Hide();
+            Visible = false;
+            main.SetTitle(null);
             main.OnBrowserHidden();
         }
-
-        public void CloseForReal() { reallyClose = true; try { Close(); } catch { } }
 
         void Js(string code) { if (view.CoreWebView2 != null) { var _ = view.CoreWebView2.ExecuteScriptAsync(code); } }
 
@@ -283,18 +277,6 @@ namespace IkasumiNovel
         {
             if (view.CoreWebView2 == null) { pendingUrl = url; return; }
             try { view.CoreWebView2.Navigate(url); } catch (Exception ex) { Toast.Show(this, "開けませんでした：" + ex.Message); }
-        }
-
-        FormBorderStyle oldBorder;
-        FormWindowState oldState;
-        bool full;
-        void SetFullScreen(bool on)
-        {
-            if (on == full) return;
-            full = on;
-            bar.Visible = !on;
-            if (on) { oldBorder = FormBorderStyle; oldState = WindowState; FormBorderStyle = FormBorderStyle.None; WindowState = FormWindowState.Normal; WindowState = FormWindowState.Maximized; }
-            else { FormBorderStyle = oldBorder; WindowState = oldState; }
         }
     }
 }

@@ -14,7 +14,7 @@ namespace IkasumiNovel
     {
         readonly WebView2 view = new WebView2();
         KzBridge bridge;
-        BrowserForm browser;
+        BrowserView browser;
         string[] pendingArgs;
         bool ready;
         public CoreWebView2Environment Env { get; private set; }
@@ -31,19 +31,21 @@ namespace IkasumiNovel
             Controls.Add(view);
             pendingArgs = args;
             Load += async (s, e) => await InitAsync();
-            FormClosing += (s, e) => { App.SaveBounds(this, "main"); if (browser != null && !browser.IsDisposed) browser.CloseForReal(); };
+            FormClosing += (s, e) => App.SaveBounds(this, "main");
         }
 
         async Task InitAsync()
         {
             try
             {
+                App.Log("画面の部品（WebView2）を準備");
                 App.TellLoaderFolder();
                 Env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(App.DataDir, "WebView2"));
                 await view.EnsureCoreWebView2Async(Env);
             }
             catch (WebView2RuntimeNotFoundException)
             {
+                App.Log("WebView2 ランタイムがない");
                 if (MessageBox.Show(this, "Edge の部品（WebView2 ランタイム）が見つかりませんでした。\nダウンロードのページを開きますか？", "イカ墨ノベル", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
                     App.OpenExternal("https://developer.microsoft.com/microsoft-edge/webview2/");
                 Close();
@@ -51,10 +53,12 @@ namespace IkasumiNovel
             }
             catch (Exception ex)
             {
+                App.Log("画面の準備に失敗：" + ex);
                 MessageBox.Show(this, "画面の準備ができませんでした：" + ex.Message, "イカ墨ノベル", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Close();
                 return;
             }
+            App.Log("画面の部品の準備できた");
             var core = view.CoreWebView2;
             bridge = new KzBridge(view, true, this);
             bridge.OnOpen = url => OpenBrowser(url);
@@ -112,7 +116,7 @@ namespace IkasumiNovel
         FormBorderStyle oldBorder;
         FormWindowState oldState;
         bool full;
-        void SetFullScreen(bool on)
+        public void SetFullScreen(bool on)
         {
             if (on == full) return;
             full = on;
@@ -151,9 +155,12 @@ namespace IkasumiNovel
         public void OpenBrowser(string url)
         {
             if (Env == null) return;
-            if (browser == null || browser.IsDisposed) browser = new BrowserForm(this);
+            if (browser == null || browser.IsDisposed) { browser = new BrowserView(this); Controls.Add(browser); }
             browser.ShowAndGo(string.IsNullOrEmpty(url) || !url.StartsWith("http", StringComparison.Ordinal) ? null : url);
         }
+
+        /// <summary>窓の題名（サイトを開いているときはページの題名も）</summary>
+        public void SetTitle(string page) { Text = string.IsNullOrEmpty(page) ? "イカ墨ノベル" : page + " - イカ墨ノベル"; }
 
         /// <summary>開く画面を閉じてノベルに戻ってきたとき：訳した話を取り込んでもらう</summary>
         public void OnBrowserHidden()
