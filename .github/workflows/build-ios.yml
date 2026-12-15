@@ -36,6 +36,11 @@ jobs:
           mkdir -p "$APP/kz"
           cp mobile-app/kz/kz_shim.js mobile-app/kz/translator.user.js mobile-app/kz/munpia.user.js mobile-app/kz/genbun.user.js "$APP/kz/"
           cp mobile-app/ios-native/kz_ios.js "$APP/kz/"
+          # アプリのアイコン（読）
+          ICON="$APP/Assets.xcassets/AppIcon.appiconset"
+          test -d "$ICON"
+          rm -f "$ICON"/*.png
+          cp mobile-app/icons/ios/AppIcon-512@2x.png mobile-app/icons/ios/Contents.json "$ICON/"
           gem list -i xcodeproj >/dev/null || sudo gem install xcodeproj
           ruby mobile-app/ios-native/add_files.rb mobile-app/ios/App/App.xcodeproj
           python3 mobile-app/ios-native/patch_ios.py "$APP"
