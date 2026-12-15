@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.28
+// @version      10.6.34
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -612,6 +612,11 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   //   <html data-kztl-work="作品ID" data-kztl-title="作品名" data-kztl-ep="話ID" data-kztl-ep-title="話のタイトル">
   //   本文の入れ物には data-kztl-body
   const mark = () => document.documentElement.dataset;
+  const onKzNovel = () => location.host === 'ikazu23.github.io' || !!mark().kztlEp; // イカ墨ノベルの画面か
+  // イカ墨ノベルが本文に付ける飾り：単語帳の下線（kw）・知らない単語の色（ko-new）・自分の訳がまだの段落のうす字（ko-untr）・検索の色（sh）は
+  // 本の装飾ではないので、ただの文字として扱う。単語メモの印（ko-note-mark）・自分の訳の欄（ko-tr）は訳す文字に入れない
+  const KZN_PLAIN = ['kw', 'ko-new', 'ko-untr', 'sh'];
+  const KZN_SKIP = ['ko-note-mark', 'ko-tr', 'ko-tr-input'];
   const pageTitle = () => {
     const d = mark();
     return d.kztlWork ? [d.kztlTitle, d.kztlEpTitle].filter(Boolean).join(' ') || document.title : document.title;
@@ -1244,6 +1249,9 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
 
   const THINK_LEVELS = ['low', 'medium', 'high', 'xhigh'];
   // 「モデル|考える量」→ 実際に使えた考える量（空＝指定なし）。ページを開き直しても覚えておく
+  // Gemini 4 以降：キャッシュ書き込みは入力の1.25倍（2027/1/12〜）。同じ前置きを5分以内に使い回さない送り方では書き込みを止める
+  // （「cacheControl を知らない」と言われたモデルは覚えておき、次から付けない）
+  const cacheCtlBad = new Set((() => { try { return GM_getValue('cacheCtlBad', []) || []; } catch { return []; } })());
   const thinkFix = new Map(Object.entries((() => { try { return GM_getValue('thinkFix', {}) || {}; } catch { return {}; } })()));
   async function llm(c, system, user, modelOverride, onText) {
     const model = modelOverride || c.model.trim() || MODELS[c.provider];
@@ -1268,17 +1276,26 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       const safetySettings = c.adult ? ['HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_HATE_SPEECH',
         'HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_DANGEROUS_CONTENT'].map(category => ({ category, threshold: 'BLOCK_NONE' })) : undefined;
       const key = c.key;
+      let noCache = /gemini-([4-9]|\d\d)/.test(model) && !(user && typeof user === 'object' && user.keepCache) && !cacheCtlBad.has(model);
       const call = () => req(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`,
         { 'x-goog-api-key': key }, {
           systemInstruction: { parts: [{ text: system }] },
           contents: [{ role: 'user', parts: [{ text: flat }] }],
           generationConfig: gc,
           safetySettings,
+          ...(noCache ? { cacheControl: { mode: 'OFF' } } : {}),
         }, { parse: parseGemini, onText });
       let j;
       try { j = await call(); }
       catch (e) {
-        if (!(/^400/.test(e.message) && /think/i.test(e.message)) || !gc.thinkingConfig) throw e;
+        if (noCache && /^400/.test(e.message) && /cache_?control/i.test(e.message)) {
+          noCache = false; cacheCtlBad.add(model);
+          try { GM_setValue('cacheCtlBad', [...cacheCtlBad]); } catch { /* 覚えられなくても動く */ }
+          try { j = await call(); } catch (e2) { e = e2; }
+          if (j) e = null;
+        }
+        if (e && (!(/^400/.test(e.message) && /think/i.test(e.message)) || !gc.thinkingConfig)) throw e;
+        if (e) {
         // 使えない考える量なら、近い量で再送（次からは最初からその量で送る）：minimal→low、xhigh→high、それ以外は指定なし
         if (gc.thinkingConfig.thinkingLevel === 'minimal') gc.thinkingConfig = { thinkingLevel: 'low' };
         else if (gc.thinkingConfig.thinkingLevel === 'xhigh') gc.thinkingConfig = { thinkingLevel: 'high' };
@@ -1286,6 +1303,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
         thinkFix.set(tk, gc.thinkingConfig?.thinkingLevel || '');
         try { GM_setValue('thinkFix', Object.fromEntries(thinkFix)); } catch { /* 覚えられなくても動く */ }
         j = await call();
+        }
       }
       if (j.err) throw new Error((j.err.code || 500) + ': ' + (j.err.message || 'error'));
       if (j.block) throw new Error('BLOCKED: ' + j.block);
@@ -1513,6 +1531,8 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   }
   const oldSheetKey = () => 'sheet:' + location.host + ':' + document.title.replace(/\d+/g, '#').replace(/\s+/g, ' ').trim();
   const sheetKey = () => 'sheet:' + workKey();
+  // メモが上限を超えたら、行の途中ではなく行の区切りで切る（1行まるごと残すか消すか）
+  const cutLines = (t, max) => { if (t.length <= max) return t; let o = ''; for (const ln of t.split('\n')) { if ((o ? o.length + 1 : 0) + ln.length > max) break; o += (o ? '\n' : '') + ln; } return o || t.slice(0, max); };
   const getSheet = () => {
     let v = GM_getValue(sheetKey(), '');
     if (!v) { // 前のバージョンの保存場所から引き継ぐ
@@ -1589,13 +1609,15 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       + `Only characters and recurring proper nouns, up to 50 lines. Keep existing entries unless they conflict. Output only the notes.` : `【現在のメモ】\n${old || '（なし）'}\n\n【今回の話の原文】\n${src.slice(0, 30000)}\n\n【今回の訳文】\n${trText.slice(0, 30000)}\n\n`
       + `今回の訳文で実際に使われた訳し方に合わせて、メモを更新した全文を出力してください。\n`
       + `人物は1行に「原語=訳語｜性別｜一人称｜話し方・呼び方・関係」、用語は「原語=訳語｜用語｜短い説明」。\n`
+      + (curLang() === 'ko' ? `一人称は原文の言葉ごとに書く（例：나=俺／저=僕）。原文で나と저（우리と저희）を使い分ける人物は両方書き、片方しか使わない人物はその1つだけ書く。\n` : '')
       + `話し方は「タメ口」「敬語」と決めつけず、相手ごとに書く（例：ユハンには敬語、弟にはタメ口）。誰に対しても同じときだけ1語でよい。\n`
-      + `登場人物と繰り返し出る固有名詞だけ、最大50行。既存の項目は矛盾がない限り変えない。メモ本文のみ出力。`;
+      + `1人1行・120字くらいまで。話し方は相手（またはグループ）ごとに「敬語／丁寧語／タメ口」と呼び方（二人称・呼び名）だけを書き、語尾の例（〜ですね、〜だろ など）は並べない。肩書き・異名は1〜2個まで。長すぎる既存の項目は、訳名・一人称・呼び方を変えずに短くまとめ直す。\n`
+      + `登場人物と繰り返し出る固有名詞だけ、最大50行・全体で5000字以内。既存の項目は矛盾がない限り変えない（短くまとめ直すのはよい）。メモ本文のみ出力。`;
     try {
       const sm = c.sheetModel.trim() || SHEET_MODELS[c.provider];
       const models = sm ? [sm, ...modelList(c)] : modelList(c); // 安いモデルが使えなければ翻訳用のモデルで
       const res = await withRetry(m => llm(c, OUT_ZH ? `你是一名编辑，负责维护将${LZ().novel}翻译成中文所用的人物和术语笔记。` : OUT_EN ? `You are an editor who maintains character and term notes for translating ${LE().novel} into English.` : `あなたは${L().novel}を日本語に訳すための人物・用語メモを管理する編集者です。`, user, m), models, () => {});
-      const sheet = res.replace(/^```\w*\n?|```$/g, '').trim().slice(0, 6000);
+      const sheet = cutLines(res.replace(/^```\w*\n?|```$/g, '').trim(), 6000);
       if (sheet) GM_setValue(k, sheet);
     } catch { /* メモの更新に失敗しても翻訳には影響しない */ }
   }
@@ -1608,12 +1630,12 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     if (sn) user += `【訳し方（必ず従う）】\n${sn}\n\n`;
     if (c.glossary.trim()) user += `【用語集（原語=訳語）】\n${c.glossary.trim()}\n\n`;
     const sheet = getSheet();
-    if (sheet) user += `【この作品の人物・用語メモ（訳語・一人称・呼び方はこれに合わせる。ただし敬語かタメ口かは、メモではなく毎回原文の言い方に合わせる。例：韓国語の습니다体は丁寧語。요で終わる해요体も丁寧語なので、柔らかめの「です・ます」（〜ですよ、〜ますね）にして「〜だよ」「〜じゃん」にはしない。반말はタメ口）】\n${sheet}\n\n`;
+    if (sheet) user += `【この作品の人物・用語メモ（訳語・一人称・呼び方はこれに合わせる。${curLang() === 'ko' ? '一人称が「나=俺／저=僕」（「、」区切りでも同じ）のように原文の言葉ごとに書いてある人物は、その人物の台詞でも、その人物が語り手の地の文でも、原文が나（우리）なら前、저（저희）なら後ろを使う。' : ''}ただし敬語かタメ口かは、メモではなく毎回原文の言い方に合わせる。例：韓国語の습니다体は丁寧語。요で終わる해요体も丁寧語なので、柔らかめの「です・ます」（〜ですよ、〜ますね）にして「〜だよ」「〜じゃん」にはしない。반말はタメ口）】\n${sheet}\n\n`;
     const tail = prevTail();
-    if (tail) user += `【この作品の前に読んだ話の最後の訳文（話の続きとして、文体・呼称・一人称をそろえる。ここは訳さない）】\n${tail}\n\n`;
+    if (tail) user += `【この作品の前に読んだ話の最後の訳文（話の続きとして、文体・呼称・一人称をそろえる。ただし一人称は、人物・用語メモに書いてあればメモを優先し、ここと違っていてもメモに合わせる。ここは訳さない）】\n${tail}\n\n`;
     if (whole) user += `【${wholeLabel || 'この話の原文全体'}（文脈把握用。ここは訳さない）】\n${whole}\n\n`;
     let msg = '';
-    if (ref) msg += `【${refLabel}（文体・呼称・一人称を合わせる）】\n${ref.slice(-1500)}\n\n`;
+    if (ref) msg += `【${refLabel}（文体・呼称・一人称を合わせる。一人称は人物・用語メモがあればメモを優先）】\n${ref.slice(-1500)}\n\n`;
     // 口調の念押し（訳す文のすぐ前に置くと守られやすい。ctx側に入れないのはキャッシュを壊さないため）
     if (!OUT_X && curLang() === 'ko') msg += '【口調の確認】セリフの敬語・タメ口は、メモではなく原文の文末で決める。요・죠・습니다で終わるセリフは「です・ます」（요は柔らかめ：〜ですよ、〜ますね）。반말（-아/-어・-야・-지・-냐・-자）はタメ口。\n\n';
     msg += `【今回訳す部分】\n${body}`;
@@ -2061,6 +2083,10 @@ ${bodyHtml}
         const tag = ch.tagName;
         if (tag === 'BR') { out += '<br>'; continue; }
         if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+        if (onKzNovel() && ch.classList) { // イカ墨ノベルの単語帳の下線・単語メモの印は、原文の装飾として写さない
+          if (KZN_SKIP.some(c => ch.classList.contains(c))) continue;
+          if (KZN_PLAIN.some(c => ch.classList.contains(c))) { out += walk(ch, base); continue; }
+        }
         const cs = getComputedStyle(ch);
         if (cs.display === 'none' || cs.visibility === 'hidden') continue;
         if (tag === 'IMG') { out += inlineImgHtml(ch); continue; }
@@ -2145,6 +2171,7 @@ ${bodyHtml}
       const ref = par > 1 ? (k ? out[0] : '') : out.slice(0, k).join('\n\n');
       const user = buildUser(c, whole, ref, par > 1 ? 'この話の冒頭の訳文' : '直前までの訳文の末尾',
         chunks[k].map(i => paras[i]).join('\n\n'));
+      user.keepCache = chunks.length > 1; // 分けて送るときだけ共通部分をキャッシュに残す（2回目以降が95%引き）
       try {
         const onText = part => {
           if (out.slice(0, k).some(t => t == null)) return; // 前の塊が終わっていなければ表示しない
@@ -2200,7 +2227,7 @@ ${bodyHtml}
   // モデルが「原文 -> 訳文」や原文の繰り返しを返したときに原文部分を取り除く
   function clean(t, src = '') {
     if (t == null) return t;
-    t = stripGloss(t.trim());
+    t = stripGloss(dropBrokenTags(t.trim()));
     if (src && t.startsWith(src) && t.length > src.length) t = t.slice(src.length).replace(/^\s*(?:->|→|⇒|=>)?\s*/, '');
     const parts = t.split(/\s*(?:->|→|⇒)\s*/);
     if (parts.length > 1 && (curLang() === 'ko' ? ko(parts[0]) > 0 : leftIn(parts[0]) > 0)) {
@@ -2208,6 +2235,10 @@ ${bodyHtml}
       if (ko(rest) < ko(parts[0]) / 2) t = rest.trim();
     }
     return t;
+  }
+  // 崩れた装飾の目印（<2/ や </t3 など）は文字として出さずに消す。正しい目印・<3 のような顔文字・<スキル> のようなかっこは残す
+  function dropBrokenTags(t) {
+    return String(t).replace(/<\/?t?\d{1,3}\/?>?/g, m => (/^<\/?t\d+\/?>$/.test(m) || !/[t\/]/.test(m) ? m : ''));
   }
   // 「韓国語（日本語訳）」の形で返ってきたら訳の部分だけ残す
   const KO_GLOSS = /((?:[\u4E00-\u9FFF](?=[\uAC00-\uD7A3]))?[\uAC00-\uD7A3][\uAC00-\uD7A3\u3130-\u318F0-9A-Za-z\s.,!?~·…'"\-]*?)\s*[（(]([^）)\uAC00-\uD7A3]+)[）)]/g;
@@ -2270,6 +2301,11 @@ ${bodyHtml}
         const tag = ch.tagName;
         if (tag === 'BR' || tag === 'WBR') { out += ' '; continue; }
         if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+        // イカ墨ノベルの単語帳の下線（.kw）は装飾ではないので、ただの文字として送る。単語メモの印は訳す文字に入れない
+        if (onKzNovel() && ch.classList) {
+          if (KZN_SKIP.some(c => ch.classList.contains(c))) continue;
+          if (KZN_PLAIN.some(c => ch.classList.contains(c))) { out += walk(ch); continue; }
+        }
         const cs = getComputedStyle(ch);
         if (cs.display === 'none' || cs.visibility === 'hidden') continue;
         if (!isReadable(ch) || (cs.opacity !== '' && +cs.opacity === 0)) continue; // 見えない文字は入れない
@@ -2503,10 +2539,13 @@ ${bodyHtml}
     const words = String(stripTags(String(src))).trim().split(/\s+/).length; // 「ㅋㅋㅋㅋ」のような繰り返しは、短く訳しても正しいので見ない
     return b > a * 4 + 20 || (h >= 15 && words >= 4 && b < h * 0.3);
   };
-  // 前の訳より今度の訳のほうがよいか（韓国語が少ない、または同じでずれが直った）
-  const betterTr = (t, old, src) => old == null || leftIn(t, src) < leftIn(old, src) || (leftIn(t, src) <= leftIn(old, src) && oddLen(old, src) && !oddLen(t, src));
-  // 韓国語が残っている（または訳が抜けた・ずれた）段落か
-  const needsFix = (t, src) => t == null || leftIn(t, src) > 0 || oddLen(t, src);
+  // 日本語にくっついた韓国語が1文字だけ漏れた（「だろうか있」）。韓国語→日本語のときだけ。原文の文字化けを写したものは見ない
+  const JA_KO = /[\u3040-\u30FF\u4E00-\u9FFF][\uAC00-\uD7A3]|[\uAC00-\uD7A3][\u3040-\u30FF\u4E00-\u9FFF]/;
+  const strayKo = (t, src) => t != null && !OUT_X && curLang() === 'ko' && JA_KO.test(stripTags(String(src ? dropGlitch(t, src) : t)));
+  // 前の訳より今度の訳のほうがよいか（韓国語が少ない、または同じでずれ・1文字の漏れが直った）
+  const betterTr = (t, old, src) => old == null || leftIn(t, src) < leftIn(old, src) || (leftIn(t, src) <= leftIn(old, src) && ((oddLen(old, src) && !oddLen(t, src)) || (strayKo(old, src) && !strayKo(t, src) && !oddLen(t, src))));
+  // 韓国語が残っている（または訳が抜けた・ずれた・1文字漏れた）段落か
+  const needsFix = (t, src) => t == null || leftIn(t, src) > 0 || oddLen(t, src) || strayKo(t, src);
 
   // 韓国語が残った段落だけ、小さく分けて最大2回まで訳し直す
   async function fixLeftovers(c, els, srcs, tr, whole, ref, skip) {
@@ -3570,6 +3609,7 @@ ${body}</main></body></html>`;
       const ref = par > 1 ? (k ? joinIdx(chunks[0]) : '') : joinIdx(chunks.slice(0, k).flat());
       const user = buildUser(c, whole, ref, par > 1 ? 'この話の冒頭の訳文' : '直前までの訳文の末尾',
         chunks[k].map(i => `[[${i + 1}]] ${srcs[i]}`).join('\n\n'));
+      user.keepCache = chunks.length > 1; // 分けて送るときだけ共通部分をキャッシュに残す（2回目以降が95%引き）
       let res;
       try {
         // 訳し終わった段落から順に、その場でページに反映する
@@ -3773,6 +3813,81 @@ ${body}</main></body></html>`;
     liveData = null;
     ui.toast(`訳の記録を読み込みました（${n}件${setMsg}）。APIキーは含まれていません`, 5000);
   }
+
+  // ---------- アプリ版：イカ墨翻訳のデータを、イカ墨ノベルのドライブ同期で一緒に同期する ----------
+  // 同期するもの：訳の記録（cache・para・live）・作品メモ（sheet）・前の話の続き（tail）・挿絵ありの印（ilmark）・
+  //   まんが（WT）の記録（ezc_*）・設定（APIキー・GitHubの鍵は入れない）。訳した話をノベルに送る記録（ep:）や、ボタンの位置などは入れない。
+  // 前回の同期のときの中身の印（kzsync:h）と比べて、こっちで変わった・向こうで変わった・消した を見分ける（両方で変わったら合わせる）
+  const SYNC_RE = /^(cache2?:|live:|para:|sheet:|tail:|ilmark:|ezc_(c|p|w|a|h|e|t):)/;
+  const SECRET_CFG = ['keys', 'key', 'gistToken', 'gistId'];
+  const cfgForSync = () => { const c = Object.assign({}, GM_getValue('cfg', {}) || {}); SECRET_CFG.forEach(k => delete c[k]); return c; };
+  const syncHash = v => hash(JSON.stringify(v));
+  let syncBusy = false;
+  async function kzTrSync(io) {
+    if (syncBusy) return { busy: true };
+    syncBusy = true;
+    try {
+      let R = null;
+      const raw = await io.read();
+      if (raw) { try { R = JSON.parse(raw); } catch { R = null; } }
+      if (R && (R.kzsync !== 1 || typeof R.data !== 'object' || !R.data)) R = null;
+      const Rd = R ? R.data : {}, Rh = R ? (R.h || {}) : {};
+      const S = (R && GM_getValue('kzsync:h', null)) || {};   // 向こうのファイルがないときは、前回の印を使わない（向こうの「消した」と間違えない）
+      const fresh = !GM_getValue('kzsync:h', null);   // この端末で初めての同期：両方にあるものは、向こう（今までの端末）を優先して合わせる
+      const L = {}, Lh = {};
+      for (const k of GM_listValues()) {
+        if (!SYNC_RE.test(k)) continue;
+        const v = GM_getValue(k, null);
+        if (v == null) continue;
+        L[k] = v; Lh[k] = syncHash(v);
+      }
+      L.cfg = cfgForSync(); Lh.cfg = syncHash(L.cfg);
+      const out = {}, outH = {};
+      let pulled = 0;
+      for (const k of new Set([...Object.keys(L), ...Object.keys(Rd), ...Object.keys(S)])) {
+        if (k !== 'cfg' && !SYNC_RE.test(k)) continue;
+        const inL = k in L, inR = k in Rd, s = S[k];
+        const lCh = inL ? Lh[k] !== s : s !== undefined;        // こっちで変えた（または消した）
+        const rCh = !R ? false : inR ? Rh[k] !== s : s !== undefined;   // 向こうで変えた（または消した）
+        let res;
+        if (!rCh) res = inL ? L[k] : undefined;
+        else if (!lCh) res = inR ? Rd[k] : undefined;
+        else if (inL && inR) {
+          if (k === 'cfg') res = fresh ? Rd[k] : L[k];
+          else if (/^ezc_w:/.test(k) && L[k] && Rd[k] && typeof L[k] === 'object') res = (Rd[k].at || 0) > (L[k].at || 0) ? Rd[k] : L[k];
+          else res = fresh ? mergeValue(k, Rd[k], L[k]) : mergeValue(k, L[k], Rd[k]);   // 訳は両方を合わせる。作品メモなどはこっちを優先（初めての端末は向こうを優先）
+        } else res = inL ? L[k] : Rd[k];             // 片方で消して、もう片方で書き換えた → 書き換えた方を残す
+        if (res === undefined) {
+          if (inL && k !== 'cfg') { GM_deleteValue(k); pulled++; }
+          continue;
+        }
+        const hs = syncHash(res);
+        if (!inL || hs !== Lh[k]) {
+          if (k === 'cfg') {
+            const cur = GM_getValue('cfg', {}) || {};
+            const next = Object.assign({}, res);
+            SECRET_CFG.forEach(f => { if (cur[f] !== undefined) next[f] = cur[f]; else delete next[f]; });
+            KZ_SET('cfg', next);
+          } else KZ_SET(k, res);
+          pulled++;
+        }
+        out[k] = res; outH[k] = hs;
+      }
+      const ks = Object.keys(outH);
+      const same = !!R && ks.length === Object.keys(Rh).length && ks.every(k => Rh[k] === outH[k]);
+      if (!same) await io.write(JSON.stringify({ kzsync: 1, at: Date.now(), h: outH, data: out }));
+      KZ_SET('kzsync:h', outH);
+      if (pulled) liveData = null;
+      return { pulled, pushed: !same, keys: ks.length };
+    } finally {
+      syncBusy = false;
+    }
+  }
+  // イカ墨ノベル（アプリ版）の画面だけ：ノベルのドライブ同期から呼んでもらう
+  try {
+    if (typeof GM_info !== 'undefined' && GM_info && GM_info.scriptHandler === 'IkasumiApp' && onKzNovel() && window.top === window.self)
+      window.__kzTrSync = kzTrSync;
+  } catch (e) { }
 
   // ---------- UI ----------
   const ui = (() => {
@@ -4008,7 +4123,7 @@ ${body}</main></body></html>`;
           <label>全作品共通の固定訳（1行に「原語=訳語」） <textarea name="wt_g" placeholder="例：&#10;김독자=キム・ドクチャ"></textarea></label>
           <label class="check"><input type="checkbox" name="wt_am"> 訳した内容から作品メモを自動で更新</label>
           <div class="wt-work">
-            <label><span class="wt-wn">この作品のメモ</span>（人物の訳名・性別・一人称・口調、用語） <textarea name="wt_memo" placeholder="김독자=キム・ドクチャ｜男｜俺｜ぶっきらぼう"></textarea></label>
+            <label><span class="wt-wn">この作品のメモ</span>（人物の訳名・性別・一人称・口調、用語） <textarea name="wt_memo" placeholder="김독자=キム・ドクチャ｜男｜나=俺／저=僕｜ぶっきらぼう"></textarea></label>
             <div class="hint wt-memost"></div>
             <label>これまでのあらすじ（自動。直してもOK） <textarea name="wt_story"></textarea></label>
             <div class="row"><button data-a="wt-memoNow">今すぐメモを更新</button><button data-a="wt-wex">この作品を書き出す</button><button data-a="wt-wclr">この作品の記録を消す</button></div>
@@ -5463,13 +5578,15 @@ ${w.story || '（なし）'}
 === メモ ===
 今回の訳で実際に使われた訳し方に合わせて更新したメモの全文。
 人物は1行に「原語=訳語｜性別｜一人称｜話し方・呼び方・関係」、用語は「原語=訳語｜用語｜短い説明」。
-登場人物と繰り返し出る固有名詞だけ、最大50行。分からない欄は「?」。既存の項目は矛盾がない限り変えない。
+原文が韓国語なら、一人称は原文の言葉ごとに書く（例：나=俺／저=僕）。原文で나と저（우리と저희）を使い分ける人物は両方書き、片方しか使わない人物はその1つだけ書く。
+1人1行・120字くらいまで。話し方は相手（またはグループ）ごとに「敬語／丁寧語／タメ口」と呼び方（二人称・呼び名）だけを書き、語尾の例（〜ですね、〜だろ など）は並べない。肩書き・異名は1〜2個まで。長すぎる既存の項目は、訳名・一人称・呼び方を変えずに短くまとめ直す。
+登場人物と繰り返し出る固有名詞だけ、最大50行・全体で5000字以内。分からない欄は「?」。既存の項目は矛盾がない限り変えない（短くまとめ直すのはよい）。
 === あらすじ ===
 これまでのあらすじに今回の内容を足して、${S.target}で400字以内にまとめ直したもの。直近の出来事と、今どういう状況・関係で話が終わっているかを必ず含める。`;
       const res = await geminiRaw([{ text: prompt }], { temperature: 0.2, maxOutputTokens: 5000 });
       const clean = res.replace(/^```\w*\n?|```$/g, '').trim();
       const mm = /===\s*メモ\s*===\s*([\s\S]*?)(?:===\s*あらすじ\s*===\s*([\s\S]*))?$/.exec(clean);
-      const memo = (mm ? mm[1] : clean).trim().slice(0, 6000);
+      const memo = ((t, max) => { if (t.length <= max) return t; let o = ''; for (const ln of t.split('\n')) { if ((o ? o.length + 1 : 0) + ln.length > max) break; o += (o ? '\n' : '') + ln; } return o || t.slice(0, max); })((mm ? mm[1] : clean).trim(), 6000); // 上限を超えたら行の区切りで切る
       const story = mm && mm[2] ? mm[2].trim().slice(0, 1200) : '';
       if (!memo) throw new Error('空の返事');
       const w2 = getWork(); w2.memo = memo; if (story) w2.story = story; w2.memoAt = Date.now(); delete w2.memoErr; putWork(w2);
@@ -5856,7 +5973,7 @@ ${namesRule}- 原文がすでに${t}なら tr は原文のまま。
     // 効果音も必ず返してもらい、表示するかはこっちで決める（「効果音は含めない」と頼むと、装飾文字の文まで丸ごと落とされることがある）
     const w = getWork();
     if (w.story) p += `\n\nこれまでのあらすじ（話の流れ・人間関係を踏まえて、続き物として自然に訳す）:\n${w.story}`;
-    if (w.memo) p += `\n\nこの作品の翻訳メモ（人物の訳名・一人称・口調、用語。必ず従う）:\n${w.memo}`;
+    if (w.memo) p += `\n\nこの作品の翻訳メモ（人物の訳名・一人称・口調、用語。必ず従う。一人称が「나=俺／저=僕」の形なら、台詞の原文が나か저かで使い分ける）:\n${w.memo}`;
     if (S.glossary.trim()) p += `\n\n固定訳（必ずこの訳を使う）:\n${S.glossary.trim()}`;
     const cur = pageLines();
     const tail = cur.length < 20 ? prevTail() : [];
@@ -8133,7 +8250,7 @@ line-break:strict;overflow-wrap:anywhere;word-break:auto-phrase;white-space:pre-
   <div class="row"><input type="checkbox" id="dbg"><label for="dbg">確認モード（読んだ画像をピンクの点線、見つけた文字を青枠で表示）</label></div>
   <h3 id="wn">この作品</h3>
   <label for="memo">翻訳メモ（人物の訳名・性別・一人称・口調、用語。作品ごと）</label>
-  <textarea id="memo" style="min-height:120px" placeholder="김독자=キム・ドクチャ｜男｜俺｜ぶっきらぼう"></textarea>
+  <textarea id="memo" style="min-height:120px" placeholder="김독자=キム・ドクチャ｜男｜나=俺／저=僕｜ぶっきらぼう"></textarea>
   <div class="row"><input type="checkbox" id="am"><label for="am">訳した内容からメモを自動で更新</label></div>
   <div class="hint" id="memost"></div>
   <label for="story">これまでのあらすじ（自動。直してもOK）</label>

@@ -1,0 +1,44 @@
+# PC版（Windows）を作る。できた「ikasumi-novel-windows」をダウンロードして、好きな場所に解凍し、IkasumiNovel.exe を開く
+name: Build Windows (PC版)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ページに差し込むスクリプトを入れる（GitHub Pages に置いている最新版があればそれ）
+        shell: pwsh
+        run: |
+          $d = "windows-app/IkasumiNovel/kz"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          Copy-Item mobile-app/kz/kz_shim.js $d
+          foreach ($n in 'translator', 'munpia', 'genbun') {
+            $a = "app/ikasumi-$n.user.js"
+            if (Test-Path $a) { Copy-Item $a "$d/$n.user.js" } else { Copy-Item "mobile-app/kz/$n.user.js" "$d/$n.user.js" }
+          }
+          Get-ChildItem $d | Format-Table Name, Length
+
+      - name: ビルド
+        shell: pwsh
+        run: |
+          dotnet publish windows-app/IkasumiNovel/IkasumiNovel.csproj -c Release -o out/IkasumiNovel 2>&1 | Tee-Object -FilePath build.log
+          if (-not (Test-Path out/IkasumiNovel/IkasumiNovel.exe)) { throw "IkasumiNovel.exe ができませんでした" }
+          Get-ChildItem out/IkasumiNovel | Format-Table Name, Length
+
+      - name: ビルドの記録（失敗したとき用）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-build-log
+          path: build.log
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ikasumi-novel-windows
+          path: out/IkasumiNovel

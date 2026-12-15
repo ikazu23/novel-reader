@@ -18701,6 +18701,165 @@ ${side > 0 ? `<div class="quick"><button data-q="main">本編だけ（1〜${side
   };
 })();
 
+/* ══════ PC版（Windowsアプリ）のGoogleログイン ══════ */
+// アプリの中の画面ではGoogleがログインさせてくれないことがあるので、いつものブラウザでログインしてもらい、
+// 戻ってきた合図（ikasumi-novel://auth?code=...）をアプリが受け取って、アプリの中のイカ墨ノベルで続きをする。
+// ・アプリの中：window.kzPc があるとき、ログインのページをいつものブラウザで開く（state の頭に「kzpc.」）
+// ・いつものブラウザ：Googleから戻ってきて state が「kzpc.」なら、ここでは交換せずにアプリへ渡す
+// ・アプリの中：window.kzPcAuth(クエリ) で受け取り、state を確かめてから、いつもの交換（Worker）をする
+(function(){
+  if (window.__kzPcLogin) return; window.__kzPcLogin = true;
+  const origSignIn = window.gdriveSignIn, origRedirect = window.gdriveHandleRedirect;
+  const isPcApp = () => !!(window.kzPc && typeof window.kzPc.login === 'function');
+
+  window.gdriveSignIn = function(opts){
+    if (!isPcApp()) return origSignIn(opts);
+    const st = 'kzpc.' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    try{ localStorage.setItem(LS_OAUTH_STATE, st); }catch(_){}
+    try{ flushSave(); }catch(_){}
+    const p = new URLSearchParams({
+      client_id: GDRIVE_CLIENT_ID,
+      redirect_uri: gdriveRedirectUri(),
+      response_type: 'code',
+      scope: opts && opts.publish ? GDRIVE_PUBLISH_SCOPE : GDRIVE_SCOPE,
+      access_type: 'offline',
+      prompt: 'consent',
+      include_granted_scopes: 'true',
+      state: st,
+    });
+    window.kzPc.login('https://accounts.google.com/o/oauth2/v2/auth?' + p.toString());
+    showToast('ブラウザでGoogleにログインしてください。終わると、アプリに戻ります');
+  };
+
+  window.gdriveHandleRedirect = async function(){
+    const q = new URLSearchParams(location.search);
+    const st = q.get('state') || '';
+    if (!st.startsWith('kzpc.') || isPcApp()) return origRedirect();
+    // いつものブラウザ：交換はアプリでするので、ここでは渡すだけ
+    try{ history.replaceState(history.state, '', location.pathname + location.hash); }catch(_){}
+    const pass = new URLSearchParams();
+    ['code', 'state', 'error'].forEach(k => { const v = q.get(k); if (v) pass.set(k, v); });
+    showToast('イカ墨ノベル（PC版）に戻ります…');
+    setTimeout(() => { location.href = 'ikasumi-novel://auth?' + pass.toString(); }, 300);
+    setTimeout(() => { try{ alert('イカ墨ノベル（PC版）に戻ってください。\nアプリが開かなかったときは、アプリを開いてからもう一度ログインしてください。'); }catch(_){} }, 2500);
+  };
+
+  // アプリの中：ブラウザから戻ってきた合図を受け取る
+  window.kzPcAuth = async function(query){
+    if (!isPcApp()) return false;
+    const q = new URLSearchParams(String(query || ''));
+    const code = q.get('code'), err = q.get('error'), st = q.get('state');
+    const expected = localStorage.getItem(LS_OAUTH_STATE);
+    if (err){ localStorage.removeItem(LS_OAUTH_STATE); showToast('ログインをキャンセルしました'); return false; }
+    if (!code || !expected || st !== expected){ showToast('ログインに失敗しました（state不一致）'); return false; }
+    localStorage.removeItem(LS_OAUTH_STATE);
+    try{
+      showToast('Google Driveに接続中...');
+      await gdriveExchangeCode(code, gdriveRedirectUri());
+      showToast('Google Driveに接続しました');
+      try{ updateGdriveUI(true); }catch(_){}
+      setTimeout(() => { try{ resumePublishAfterLogin(); }catch(_){} }, 600);
+      return true;
+    }catch(e){
+      console.warn('kzPcAuth:', e);
+      alert('Google接続に失敗しました：' + e.message);
+      return false;
+    }
+  };
+})();
+
+/* ══════ アプリ版：イカ墨翻訳のデータ（訳の記録・作品メモ・設定）もドライブで同期 ══════ */
+// アプリ（Android・iPhone・PC）の中のイカ墨翻訳が window.__kzTrSync を用意しているときだけ動く（Web版では何もしない）。
+// 中身の合わせ方はイカ墨翻訳がする。ここはドライブのファイル（アプリ専用の見えない場所）を読む・書くだけ。
+// 大きくなるので gzip で縮めて置く（縮められない端末ではそのまま）。APIキーは入らない
+(function(){
+  if (window.__kztSyncSetup) return; window.__kztSyncSetup = true;
+  const KZT_FILE = 'kz-translator.json.gz';
+  const KZT_LS_LAST = LS_PREFIX + 'kzt-sync-last';
+  let _kztRunning = null;
+
+  async function kztGzip(text){
+    if (typeof CompressionStream === 'undefined') return new TextEncoder().encode(text);
+    const cs = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
+    return new Uint8Array(await new Response(cs).arrayBuffer());
+  }
+  async function kztGunzip(buf){
+    const u = new Uint8Array(buf);
+    if (u.length >= 2 && u[0] === 0x1f && u[1] === 0x8b) {
+      if (typeof DecompressionStream === 'undefined') throw new Error('この端末では読めない形式です');
+      const ds = new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'));
+      return await new Response(ds).text();
+    }
+    return new TextDecoder().decode(u);
+  }
+  async function kztFind(){
+    await gdriveEnsureToken();
+    const url = 'https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name,modifiedTime)&q=' + encodeURIComponent("name='" + KZT_FILE + "'");
+    const d = await (await gdriveFetch(url)).json();
+    return (d.files && d.files[0]) || null;
+  }
+
+  // force：手で「クラウドへ同期」したとき（間をあけずにすぐ）
+  async function kzTrSyncNow(force){
+    if (typeof window.__kzTrSync !== 'function') return null;
+    if (typeof gdriveIsSignedIn !== 'function' || !gdriveIsSignedIn()) return null;
+    if (_kztRunning) return _kztRunning;
+    const last = +(localStorage.getItem(KZT_LS_LAST) || 0);
+    if (!force && Date.now() - last < 3 * 60 * 1000) return null;   // 自動のときは3分に1回まで
+    _kztRunning = (async () => {
+      let file = null;
+      const io = {
+        read: async () => {
+          file = await kztFind();
+          if (!file) return null;
+          const res = await gdriveFetch('https://www.googleapis.com/drive/v3/files/' + file.id + '?alt=media');
+          return await kztGunzip(await res.arrayBuffer());
+        },
+        write: async (text) => {
+          const bin = await kztGzip(text);
+          const boundary = '-------kzt-boundary-' + Date.now();
+          const meta = { name: KZT_FILE, mimeType: 'application/gzip' };
+          if (!file) meta.parents = ['appDataFolder'];
+          const body = new Blob([
+            '--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + JSON.stringify(meta) + '\r\n--' + boundary + '\r\nContent-Type: application/octet-stream\r\n\r\n',
+            bin,
+            '\r\n--' + boundary + '--',
+          ]);
+          const res = await gdriveFetch(file
+            ? 'https://www.googleapis.com/upload/drive/v3/files/' + file.id + '?uploadType=multipart&fields=id'
+            : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
+            { method: file ? 'PATCH' : 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + boundary }, body });
+          if (!file) { try { file = await res.json(); } catch (_) {} }
+        },
+      };
+      const r = await window.__kzTrSync(io);
+      try { localStorage.setItem(KZT_LS_LAST, String(Date.now())); } catch (_) {}
+      return r;
+    })();
+    try { return await _kztRunning; }
+    catch (e) { console.warn('kz translator sync', e); if (force) throw e; return null; }
+    finally { _kztRunning = null; }
+  }
+  window.kzTrSyncNow = kzTrSyncNow;
+
+  // 手で「クラウドへ同期」したときも一緒に
+  const origSyncNow = window.gdriveSyncNow;
+  window.gdriveSyncNow = async function(){
+    const r = await origSyncNow.apply(this, arguments);
+    if (typeof window.__kzTrSync === 'function' && gdriveIsSignedIn()) {
+      try {
+        const x = await kzTrSyncNow(true);
+        if (x && !x.busy) showToast('イカ墨翻訳のデータも同期しました' + (x.pulled ? `（${x.pulled}件を取り込み）` : ''));
+      } catch (e) { showToast('イカ墨翻訳のデータの同期に失敗：' + (e.message || e)); }
+    }
+    return r;
+  };
+  // 起動して少ししたら・アプリに戻ってきたら・アプリから離れるとき（自動。3分に1回まで）
+  setTimeout(() => kzTrSyncNow(false), 8000);
+  document.addEventListener('visibilitychange', () => { kzTrSyncNow(false); });
+  window.addEventListener('focus', () => { setTimeout(() => kzTrSyncNow(false), 2500); });
+})();
+
 function setupDoubleTap(){
   let lastTap=0;
   const vp=$.viewport;

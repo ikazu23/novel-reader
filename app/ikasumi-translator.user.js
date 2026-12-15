@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.33
+// @version      10.6.34
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -3813,6 +3813,81 @@ ${body}</main></body></html>`;
     liveData = null;
     ui.toast(`訳の記録を読み込みました（${n}件${setMsg}）。APIキーは含まれていません`, 5000);
   }
+
+  // ---------- アプリ版：イカ墨翻訳のデータを、イカ墨ノベルのドライブ同期で一緒に同期する ----------
+  // 同期するもの：訳の記録（cache・para・live）・作品メモ（sheet）・前の話の続き（tail）・挿絵ありの印（ilmark）・
+  //   まんが（WT）の記録（ezc_*）・設定（APIキー・GitHubの鍵は入れない）。訳した話をノベルに送る記録（ep:）や、ボタンの位置などは入れない。
+  // 前回の同期のときの中身の印（kzsync:h）と比べて、こっちで変わった・向こうで変わった・消した を見分ける（両方で変わったら合わせる）
+  const SYNC_RE = /^(cache2?:|live:|para:|sheet:|tail:|ilmark:|ezc_(c|p|w|a|h|e|t):)/;
+  const SECRET_CFG = ['keys', 'key', 'gistToken', 'gistId'];
+  const cfgForSync = () => { const c = Object.assign({}, GM_getValue('cfg', {}) || {}); SECRET_CFG.forEach(k => delete c[k]); return c; };
+  const syncHash = v => hash(JSON.stringify(v));
+  let syncBusy = false;
+  async function kzTrSync(io) {
+    if (syncBusy) return { busy: true };
+    syncBusy = true;
+    try {
+      let R = null;
+      const raw = await io.read();
+      if (raw) { try { R = JSON.parse(raw); } catch { R = null; } }
+      if (R && (R.kzsync !== 1 || typeof R.data !== 'object' || !R.data)) R = null;
+      const Rd = R ? R.data : {}, Rh = R ? (R.h || {}) : {};
+      const S = (R && GM_getValue('kzsync:h', null)) || {};   // 向こうのファイルがないときは、前回の印を使わない（向こうの「消した」と間違えない）
+      const fresh = !GM_getValue('kzsync:h', null);   // この端末で初めての同期：両方にあるものは、向こう（今までの端末）を優先して合わせる
+      const L = {}, Lh = {};
+      for (const k of GM_listValues()) {
+        if (!SYNC_RE.test(k)) continue;
+        const v = GM_getValue(k, null);
+        if (v == null) continue;
+        L[k] = v; Lh[k] = syncHash(v);
+      }
+      L.cfg = cfgForSync(); Lh.cfg = syncHash(L.cfg);
+      const out = {}, outH = {};
+      let pulled = 0;
+      for (const k of new Set([...Object.keys(L), ...Object.keys(Rd), ...Object.keys(S)])) {
+        if (k !== 'cfg' && !SYNC_RE.test(k)) continue;
+        const inL = k in L, inR = k in Rd, s = S[k];
+        const lCh = inL ? Lh[k] !== s : s !== undefined;        // こっちで変えた（または消した）
+        const rCh = !R ? false : inR ? Rh[k] !== s : s !== undefined;   // 向こうで変えた（または消した）
+        let res;
+        if (!rCh) res = inL ? L[k] : undefined;
+        else if (!lCh) res = inR ? Rd[k] : undefined;
+        else if (inL && inR) {
+          if (k === 'cfg') res = fresh ? Rd[k] : L[k];
+          else if (/^ezc_w:/.test(k) && L[k] && Rd[k] && typeof L[k] === 'object') res = (Rd[k].at || 0) > (L[k].at || 0) ? Rd[k] : L[k];
+          else res = fresh ? mergeValue(k, Rd[k], L[k]) : mergeValue(k, L[k], Rd[k]);   // 訳は両方を合わせる。作品メモなどはこっちを優先（初めての端末は向こうを優先）
+        } else res = inL ? L[k] : Rd[k];             // 片方で消して、もう片方で書き換えた → 書き換えた方を残す
+        if (res === undefined) {
+          if (inL && k !== 'cfg') { GM_deleteValue(k); pulled++; }
+          continue;
+        }
+        const hs = syncHash(res);
+        if (!inL || hs !== Lh[k]) {
+          if (k === 'cfg') {
+            const cur = GM_getValue('cfg', {}) || {};
+            const next = Object.assign({}, res);
+            SECRET_CFG.forEach(f => { if (cur[f] !== undefined) next[f] = cur[f]; else delete next[f]; });
+            KZ_SET('cfg', next);
+          } else KZ_SET(k, res);
+          pulled++;
+        }
+        out[k] = res; outH[k] = hs;
+      }
+      const ks = Object.keys(outH);
+      const same = !!R && ks.length === Object.keys(Rh).length && ks.every(k => Rh[k] === outH[k]);
+      if (!same) await io.write(JSON.stringify({ kzsync: 1, at: Date.now(), h: outH, data: out }));
+      KZ_SET('kzsync:h', outH);
+      if (pulled) liveData = null;
+      return { pulled, pushed: !same, keys: ks.length };
+    } finally {
+      syncBusy = false;
+    }
+  }
+  // イカ墨ノベル（アプリ版）の画面だけ：ノベルのドライブ同期から呼んでもらう
+  try {
+    if (typeof GM_info !== 'undefined' && GM_info && GM_info.scriptHandler === 'IkasumiApp' && onKzNovel() && window.top === window.self)
+      window.__kzTrSync = kzTrSync;
+  } catch (e) { }
 
   // ---------- UI ----------
   const ui = (() => {

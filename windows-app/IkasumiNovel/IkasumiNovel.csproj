@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- イカ墨ノベル（PC版・Windows）。Windows に最初から入っている .NET Framework 4.8 と Edge の部品（WebView2）で動く -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>7.3</LangVersion>
+    <AssemblyName>IkasumiNovel</AssemblyName>
+    <RootNamespace>IkasumiNovel</RootNamespace>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <PlatformTarget>x64</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <Version>1.0.0</Version>
+    <Product>イカ墨ノベル</Product>
+    <AssemblyTitle>イカ墨ノベル</AssemblyTitle>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.*" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Net.Http" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- ページに差し込むもの（kz フォルダは、ビルドのときに mobile-app/kz からコピーする） -->
+    <EmbeddedResource Include="kz_pc.js" LogicalName="kz_pc.js" />
+    <EmbeddedResource Include="kz\kz_shim.js" LogicalName="kz_shim.js" />
+    <EmbeddedResource Include="kz\translator.user.js" LogicalName="translator.user.js" />
+    <EmbeddedResource Include="kz\munpia.user.js" LogicalName="munpia.user.js" />
+    <EmbeddedResource Include="kz\genbun.user.js" LogicalName="genbun.user.js" />
+    <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
+  </ItemGroup>
+</Project>
