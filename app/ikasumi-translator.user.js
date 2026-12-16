@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.36
+// @version      10.6.37
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -1642,6 +1642,8 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     if (ref) msg += `【${refLabel}（文体・呼称・一人称を合わせる。一人称は人物・用語メモがあればメモを優先）】\n${ref.slice(-1500)}\n\n`;
     // 口調の念押し（訳す文のすぐ前に置くと守られやすい。ctx側に入れないのはキャッシュを壊さないため）
     if (!OUT_X && curLang() === 'ko') msg += '【口調の確認】セリフの敬語・タメ口は、メモではなく原文の文末で決める。요・죠・습니다で終わるセリフは「です・ます」（요は柔らかめ：〜ですよ、〜ますね）。반말（-아/-어・-야・-지・-냐・-자）はタメ口。\n\n';
+    if (!OUT_X && curLang() === 'ko' && sheet && /\[\[\d+\]\]/.test(body))
+      msg += '【語り手】訳文の前の最初の1行に「[[語り手]] 名前」と書く（この部分の地の文の「나」が誰か。人物・用語メモの訳語の名前で。わからなければ「?」）。そのあと [[1]] から訳す。地の文の「나」は、その語り手のメモの一人称（「나=…」）で訳す。\n\n';
     msg += `【今回訳す部分】\n${body}`;
     return { ctx: user, msg, ref: ref ? String(ref).slice(-1500) : '' };
   }
@@ -2249,8 +2251,41 @@ ${bodyHtml}
   const stripGloss = t => t.replace(KO_GLOSS, (m, kor, ja) => (ko(kor) ? ja.trim() : m));
   const cleanBlock = text => text.split(/\n\s*\n/).map(p => clean(p)).join('\n\n');
 
+  // 語り手：訳の最初の1行「[[語り手]] 名前」を読んで覚え（このページの間だけ）、訳からは消す
+  let narrNow = { name: '', href: '' };
+  function takeNarrator(text) {
+    text = String(text || '');
+    const m = text.match(/\[\[語り手\]\]\s*([^\n\[]*)/);
+    if (m) {
+      const name = m[1].replace(/[「」『』"“”]/g, '').trim();
+      if (name && !/^[?？]+$/.test(name)) narrNow = { name, href: location.href };
+    }
+    return text.replace(/\[\[語り手\]\][^\n]*\n?/g, '');
+  }
+  // 語り手の、作品メモに書いてある「나」の一人称（「나=俺／저=私」→ 俺、「俺」だけ → 俺。はっきりしないときは空）
+  function narratorPron() {
+    if (!narrNow.name || narrNow.href !== location.href) return '';
+    const nm = narrNow.name;
+    for (const line of String(getSheet() || '').split('\n')) {
+      const f = line.split(/[｜|]/);
+      if (f.length < 3) continue;
+      const eq = f[0].split(/[=＝]/);
+      const orig = (eq[0] || '').trim(), tr = (eq[1] || '').trim();
+      if (!orig || !tr) continue;
+      const hit = orig === nm || tr === nm || (tr.length >= 2 && (nm.includes(tr) || tr.includes(nm)));
+      if (!hit) continue;
+      const fp = f[2].trim();
+      const na = fp.match(/나\s*[=＝]\s*([^／/、,\s（(）)]+)/);
+      if (na) return na[1];
+      const bare = fp.replace(/[（(][^）)]*[）)]/g, '').trim();
+      return /^[^、,／/\s]+$/.test(bare) ? bare : '';
+    }
+    return '';
+  }
+
   function parseNum(text) {
     const m = new Map();
+    text = takeNarrator(text);
     for (const x of text.matchAll(/\[\[(\d+)\]\]\s*([\s\S]*?)(?=\s*\[\[\d+\]\]|\s*$)/g)) m.set(+x[1], x[2].trim());
     return m;
   }
@@ -2565,7 +2600,8 @@ ${bodyHtml}
     narrMemo = { at: now, v };
     return v;
   }
-  const narrPron = () => { const i = narrInfo(); return i.strict ? i.pron : ''; };
+  // 確かめるときの地の文の一人称：「地の文=俺」があればそれ。例外つきの書き方なら確かめない。なければ、Geminiが書いた語り手のメモの一人称
+  const narrPron = () => { const i = narrInfo(); if (i.strict) return i.pron; if (i.line) return ''; return narratorPron(); };
   const NARR_SRC = /(^|[^가-힣])(나는|나도|나를|나의|나만|나와|나에게|나한테|내가|내게|내\s)/;
   const QUOTE_START = /^\s*[“"「『‘'—–]/;
   // 地の文で原文が「나는／내가…」なのに、訳が「私」で決めた一人称がない
