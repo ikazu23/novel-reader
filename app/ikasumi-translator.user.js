@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.35
+// @version      10.6.36
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -1609,6 +1609,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       + `Only characters and recurring proper nouns, up to 50 lines. Keep existing entries unless they conflict. Output only the notes.` : `【現在のメモ】\n${old || '（なし）'}\n\n【今回の話の原文】\n${src.slice(0, 30000)}\n\n【今回の訳文】\n${trText.slice(0, 30000)}\n\n`
       + `今回の訳文で実際に使われた訳し方に合わせて、メモを更新した全文を出力してください。\n`
       + `人物は1行に「原語=訳語｜性別｜一人称｜話し方・呼び方・関係」、用語は「原語=訳語｜用語｜短い説明」。\n`
+      + `「地の文=」で始まる行があれば、そのままいちばん上に残す（書き換えない・消さない）。\n`
       + (curLang() === 'ko' ? `一人称は原文の言葉ごとに書く（例：나=俺／저=僕）。原文で나と저（우리と저희）を使い分ける人物は両方書き、片方しか使わない人物はその1つだけ書く。\n` : '')
       + `話し方は「タメ口」「敬語」と決めつけず、相手ごとに書く（例：ユハンには敬語、弟にはタメ口）。誰に対しても同じときだけ1語でよい。\n`
       + `1人1行・120字くらいまで。話し方は相手（またはグループ）ごとに「敬語／丁寧語／タメ口」とその種類（落ち着いた・親しげな・乱暴な など）、呼び方（二人称・呼び名）を書く。その人らしい語尾は1〜2個だけ書き（例：〜ないのか？、〜でしょ）、たくさん並べない。使わない言い方がはっきりしていれば書く（例：荒い言葉（〜ねえ）は使わない）。肩書き・異名は1〜2個まで。長すぎる既存の項目は、訳名・一人称・呼び方を変えずに短くまとめ直す。\n`
@@ -1630,6 +1631,9 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     if (sn) user += `【訳し方（必ず従う）】\n${sn}\n\n`;
     if (c.glossary.trim()) user += `【用語集（原語=訳語）】\n${c.glossary.trim()}\n\n`;
     const sheet = getSheet();
+    const ni = narrInfo();
+    if (ni.strict) user += `【地の文の一人称（最優先・必ず守る）】\n台詞（「」“”などの中や、—で始まる行）の外の地の文では、「나・내」は必ず「${ni.pron}」と訳す（複数の「우리」は「${ni.pron}たち」）。前の訳文や、語り手がほかの人物の体にいることに引っぱられない。台詞の中の一人称は、話している人物のメモに合わせる。\n\n`;
+    else if (ni.line) user += `【地の文の一人称（最優先・必ず守る）】\n台詞（「」“”などの中や、—で始まる行）の外の地の文の「나・내」は、次に合わせて訳す：${ni.line}\n前の訳文や、語り手がほかの人物の体にいることに引っぱられない。台詞の中の一人称は、話している人物のメモに合わせる。\n\n`;
     if (sheet) user += `【この作品の人物・用語メモ（訳語・一人称・呼び方はこれに合わせる。${curLang() === 'ko' ? '一人称が「나=俺／저=僕」（「、」区切りでも同じ）のように原文の言葉ごとに書いてある人物は、その人物の台詞でも、その人物が語り手の地の文でも、原文が나（우리）なら前、저（저희）なら後ろを使う。' : ''}ただし敬語かタメ口かは、メモではなく毎回原文の言い方に合わせる。例：韓国語の습니다体は丁寧語。요で終わる해요体も丁寧語なので、柔らかめの「です・ます」（〜ですよ、〜ますね）にして「〜だよ」「〜じゃん」にはしない。반말はタメ口）】\n${sheet}\n\n`;
     const tail = prevTail();
     if (tail) user += `【この作品の前に読んだ話の最後の訳文（話の続きとして、文体・呼称・一人称をそろえる。ただし一人称は、人物・用語メモに書いてあればメモを優先し、ここと違っていてもメモに合わせる。ここは訳さない）】\n${tail}\n\n`;
@@ -2539,13 +2543,47 @@ ${bodyHtml}
     const words = String(stripTags(String(src))).trim().split(/\s+/).length; // 「ㅋㅋㅋㅋ」のような繰り返しは、短く訳しても正しいので見ない
     return b > a * 4 + 20 || (h >= 15 && words >= 4 && b < h * 0.3);
   };
+  // 地の文の一人称（作品メモに「地の文=俺」の行があるときだけ。「나=俺｜用語｜…」の行でもよい）
+  // 「地の文=俺（ユ・サンア視点の回は私）」のように例外が書いてあるときは、その文をそのまま最優先で伝えるだけにして、自動の訳し直しはしない
+  let narrMemo = { at: 0, v: null };
+  function narrInfo() {
+    if (OUT_X || curLang() !== 'ko') return { pron: '', line: '', strict: false };
+    const now = Date.now();
+    if (narrMemo.v && now - narrMemo.at < 2000) return narrMemo.v;
+    let v = { pron: '', line: '', strict: false };
+    try {
+      const sh = String(getSheet() || '');
+      let m = sh.match(/^\s*地の文\s*[=＝]\s*(.+)$/m);
+      if (m) {
+        const rest = m[1].trim();
+        const p = rest.match(/^[^｜|\s（(、,／/]+/);
+        v = { pron: p ? p[0] : '', line: rest, strict: !!p && p[0] === rest };
+      } else if ((m = sh.match(/^\s*나\s*[=＝]\s*([^｜|\s／/（(、,]+)\s*[｜|]\s*用語/m))) {
+        v = { pron: m[1].trim(), line: m[1].trim(), strict: true };
+      }
+    } catch { }
+    narrMemo = { at: now, v };
+    return v;
+  }
+  const narrPron = () => { const i = narrInfo(); return i.strict ? i.pron : ''; };
+  const NARR_SRC = /(^|[^가-힣])(나는|나도|나를|나의|나만|나와|나에게|나한테|내가|내게|내\s)/;
+  const QUOTE_START = /^\s*[“"「『‘'—–]/;
+  // 地の文で原文が「나는／내가…」なのに、訳が「私」で決めた一人称がない
+  const pronounOff = (t, src) => {
+    const n = narrPron();
+    if (!n || n === '私' || t == null || !src) return false;
+    const so = stripTags(String(src));
+    if (QUOTE_START.test(so) || !NARR_SRC.test(so)) return false;
+    const x = stripTags(String(t));
+    return /私(?![的立服用生物])/.test(x) && !x.includes(n);
+  };
   // 日本語にくっついた韓国語が1文字だけ漏れた（「だろうか있」）。韓国語→日本語のときだけ。原文の文字化けを写したものは見ない
   const JA_KO = /[\u3040-\u30FF\u4E00-\u9FFF][\uAC00-\uD7A3]|[\uAC00-\uD7A3][\u3040-\u30FF\u4E00-\u9FFF]/;
   const strayKo = (t, src) => t != null && !OUT_X && curLang() === 'ko' && JA_KO.test(stripTags(String(src ? dropGlitch(t, src) : t)));
   // 前の訳より今度の訳のほうがよいか（韓国語が少ない、または同じでずれ・1文字の漏れが直った）
-  const betterTr = (t, old, src) => old == null || leftIn(t, src) < leftIn(old, src) || (leftIn(t, src) <= leftIn(old, src) && ((oddLen(old, src) && !oddLen(t, src)) || (strayKo(old, src) && !strayKo(t, src) && !oddLen(t, src))));
+  const betterTr = (t, old, src) => old == null || leftIn(t, src) < leftIn(old, src) || (leftIn(t, src) <= leftIn(old, src) && ((oddLen(old, src) && !oddLen(t, src)) || (strayKo(old, src) && !strayKo(t, src) && !oddLen(t, src)) || (pronounOff(old, src) && !pronounOff(t, src) && !oddLen(t, src))));
   // 韓国語が残っている（または訳が抜けた・ずれた・1文字漏れた）段落か
-  const needsFix = (t, src) => t == null || leftIn(t, src) > 0 || oddLen(t, src) || strayKo(t, src);
+  const needsFix = (t, src) => t == null || leftIn(t, src) > 0 || oddLen(t, src) || strayKo(t, src) || pronounOff(t, src);
 
   // 韓国語が残った段落だけ、小さく分けて最大2回まで訳し直す
   async function fixLeftovers(c, els, srcs, tr, whole, ref, skip) {
