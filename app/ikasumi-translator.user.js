@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.41
+// @version      10.6.42
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -3660,7 +3660,7 @@ ${body}</main></body></html>`;
       // 自動修正は1話につき1回だけ（わざと韓国語の演出などで毎回料金がかかるのを防ぐ）
       // 自動の直しを使ったあと：お知らせのボタンで、その段落だけ直せる（イカ墨ノベルの中など、メニューが出せない画面でも）
       if (bad && c0.key && GM_getValue(key + ':fx') && !fixNow)
-        return ui.toastAct(`保存済みの${provName()}版の訳を表示中（${bad}段落は${L().name}のまま・ずれている）`, 'その段落だけ直す', () => { fixBadOnce = true; translateInPlace(false); });
+        return ui.toastAct(`保存済みの${provName()}版の訳を表示中（${bad}段落は${L().name}のまま）`, 'その段落だけ直す', () => { fixBadOnce = true; translateInPlace(false); });
       if (!bad || !c0.key || (GM_getValue(key + ':fx') && !fixNow)) return ui.toast(bad ? `保存済みの${provName()}版の訳を表示中（${bad}段落は${L().name}のまま。メニューの「おかしい段落だけ訳し直す」で、その段落だけ直せます）` : fixNow ? '直す段落はありませんでした' : `保存済みの${provName()}版の訳を表示中`, bad ? 5000 : 2500);
       GM_setValue(key + ':fx', 1);
       // 保存済みの訳に韓国語が残っていたら、その段落だけ自動で直す
@@ -3670,7 +3670,8 @@ ${body}</main></body></html>`;
         copyCtx.tr = tr0;
         const fx = await fixLeftovers(c0, els, srcs, tr0, src.length <= 30000 ? src : '', tr0.slice(0, 10).filter(Boolean).map(stripTags).join('\n\n'), new Set());
         GM_setValue(key, tr0);
-        ui.toast(fx.left ? `保存済みの訳を表示中（${fx.left}段落は${L().name}のまま${fx.err ? '／エラー: ' + fx.err.message : ''}）` : `保存済みの訳の${L().name}部分を直しました`, 5000);
+        if (fx.left) ui.toastAct(`保存済みの訳を表示中（${fx.left}段落は${L().name}のまま${fx.err ? '／エラー: ' + fx.err.message : ''}）`, 'その段落だけ直す', () => { fixBadOnce = true; translateInPlace(false); });
+        else ui.toast(`保存済みの訳の${L().name}部分を直しました`, 5000);
       } catch (e) {
         ui.toast('エラー: ' + e.message);
       } finally {
@@ -4609,6 +4610,8 @@ ${body}</main></body></html>`;
         b.addEventListener('click', e => { e.stopPropagation(); clearTimeout(toastTimer); toastEl.hidden = true; try { fn(); } catch (er) { console.warn(er); } });
         toastEl.appendChild(b);
       },
+      // ボタン付きのお知らせが出ているか（裏のお知らせで消さないため）
+      actShown: () => !toastEl.hidden && !!toastEl.querySelector('.tact'),
       fabText: () => fab.dataset.l || fab.textContent,
       uiScale: () => uiScale,
       // 表示だけ変える（挿絵の状態などは変えない）：今の画面で押すと何が起きるか
@@ -4964,8 +4967,8 @@ ${body}</main></body></html>`;
         } catch (e) { /* 軽くできなくても、送るのはいつも通り */ }
       }
       if (force) GM_deleteValue('forceSend'); // 送り直しは1回だけ
-      if (eps.length) { post({ type: 'send', eps }); try { ui.toast(`イカ墨翻訳：${eps.length}話を送りました`, 3000); } catch (e) { /* 表示できない */ } }
-      else if (!best.size && !sendAll.told) { sendAll.told = true; try { ui.toast('イカ墨翻訳：この端末で訳した話の控えがまだありません（訳した話を開いて「訳」を押すと控えられます）', 5000); } catch (e) { /* 表示できない */ } }
+      if (eps.length) { post({ type: 'send', eps }); try { if (!ui.actShown()) ui.toast(`イカ墨翻訳：${eps.length}話を送りました`, 3000); } catch (e) { /* 表示できない */ } }
+      else if (!best.size && !sendAll.told) { sendAll.told = true; try { if (!ui.actShown()) ui.toast('イカ墨翻訳：この端末で訳した話の控えがまだありません（訳した話を開いて「訳」を押すと控えられます）', 5000); } catch (e) { /* 表示できない */ } }
     };
     // ---------- 原文の下に入れる訳（イカ墨原文から入れた原文の本へ） ----------
     // イカ墨ノベル（新しい版）は hello に trWant: { pages: [原文を持っている話のページ（サイト＋パス）] } を付けてくる。
