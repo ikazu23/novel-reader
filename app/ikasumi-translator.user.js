@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.43
+// @version      10.6.44
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -8206,11 +8206,26 @@ line-break:strict;overflow-wrap:anywhere;word-break:auto-phrase;white-space:pre-
     const imgs = allImgs().filter(vis);
     const deep = imgs.filter((i) => i.ownerDocument !== document || i.getRootNode() !== document).length;
     const ok = imgs.filter((i) => eligible(i)).length;
-    const cvs = all('canvas').filter(vis).length;
+    const cvEls = all('canvas').filter(vis), cvs = cvEls.length;
+    // canvas の絵を読み出せるか（ページの canvas はさわらず、写しを作って確かめる）
+    const cvInfo = cvEls.slice(0, 4).map((c) => {
+      const sz = `${c.width}×${c.height}`;
+      try {
+        if (!c.width || !c.height) return sz + ' 空';
+        const t = document.createElement('canvas'); t.width = 24; t.height = 24;
+        const g = t.getContext('2d', { willReadFrequently: true });
+        g.drawImage(c, 0, 0, c.width, c.height, 0, 0, 24, 24);
+        const d = g.getImageData(0, 0, 24, 24).data;
+        let mn = 255, mx = 0, op = 0;
+        for (let i = 0; i < d.length; i += 4) { const v = d[i] + d[i + 1] + d[i + 2]; if (d[i + 3] > 0) op++; mn = Math.min(mn, v / 3); mx = Math.max(mx, v / 3); }
+        return sz + (!op ? ' 読める（透明）' : mx - mn < 8 ? ' 読める（一色）' : ' 読める（絵あり）');
+      } catch (e) { return sz + (e && e.name === 'SecurityError' ? ' 読めない（保護）' : ' 読めない（' + ((e && e.name) || 'エラー') + '）'); }
+    });
     const bgs = all('div,section,figure').filter((e) => vis(e) && /url\(/.test(getComputedStyle(e).backgroundImage)).length;
     let ng = 0; for (const f of all('iframe')) { try { if (!f.contentDocument) ng++; } catch (e) { ng++; } }
     toast(`確認：画像${imgs.length}枚（対象${ok}${deep ? '・奥' + deep : ''}）／canvas ${cvs}／背景画像 ${bgs}${ng ? '／読めないiframe ' + ng : ''}`);
-    setTimeout(() => toast(saveSummary()), 2800);
+    if (cvInfo.length) setTimeout(() => toast('canvas：' + cvInfo.join('／')), 2800);
+    setTimeout(() => toast(saveSummary()), cvInfo.length ? 6500 : 2800);
   }
 
   // 保存の状態：全部で何枚分あるか・この話で何枚保存されているか・今回保存した枚数・失敗
