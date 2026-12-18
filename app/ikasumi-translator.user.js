@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.44
+// @version      10.6.45
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -6311,7 +6311,9 @@ ${namesRule}- 原文がすでに${t}なら tr は原文のまま。
     return out;
   }
   // 画面（いちばん外のページ）から見た位置。iframeの中の画像は、iframeの位置を足す
+  const cvOf = new WeakMap(); // canvas の写しの画像 → もとの canvas
   function rectOf(el) {
+    const pc = cvOf.get(el); if (pc && pc.isConnected) el = pc; // canvas の写しの画像は、もとの canvas の位置を使う
     const r = el.getBoundingClientRect();
     let dx = 0, dy = 0, clip = null;
     try {
@@ -8177,6 +8179,112 @@ line-break:strict;overflow-wrap:anywhere;word-break:auto-phrase;white-space:pre-
       if (isOn() && eligible(img)) { io.unobserve(img); io.observe(img); }
     });
   }
+  // ---------- canvas に描かれた漫画（カカオページなど）----------
+  // canvas の絵を写した見えない画像（写し）を canvas の上に置き、ふつうの画像と同じように訳す。
+  // 訳の位置はもとの canvas に合わせる（rectOf）。canvas の絵が描き変わったら写しも作り直す。保存の名前は絵の中身から作るので、次に開いたときも保存済みの訳が出る
+  const cvProxy = new Map(); // canvas → { img, fp, url, chg }
+  let cvLayer = null;
+  function cvLayerEl() {
+    if (!cvLayer || !cvLayer.isConnected) {
+      cvLayer = document.createElement('div');
+      cvLayer.className = 'ezc-cvl';
+      cvLayer.style.cssText = 'position:absolute!important;left:0!important;top:0!important;width:0!important;height:0!important;overflow:visible!important;pointer-events:none!important;z-index:-1!important;';
+      (document.body || document.documentElement).appendChild(cvLayer);
+    }
+    return cvLayer;
+  }
+  const cvt = document.createElement('canvas'); cvt.width = cvt.height = 16;
+  const cvg = cvt.getContext('2d', { willReadFrequently: true });
+  // 絵の指紋（小さく縮めた色）。読めない（保護）ときは null、何も描かれていないときは ''
+  function cvFinger(c) {
+    try {
+      if (!c.width || !c.height) return '';
+      cvg.clearRect(0, 0, 16, 16);
+      cvg.drawImage(c, 0, 0, c.width, c.height, 0, 0, 16, 16);
+      const d = cvg.getImageData(0, 0, 16, 16).data;
+      let mn = 255, mx = 0, h = 0x811c9dc5;
+      for (let i = 0; i < d.length; i += 4) {
+        const v = (d[i] + d[i + 1] + d[i + 2]) / 3;
+        if (d[i + 3] > 0) { mn = Math.min(mn, v); mx = Math.max(mx, v); }
+        h = Math.imul(h ^ (((d[i] >> 4) << 8) | ((d[i + 1] >> 4) << 4) | (d[i + 2] >> 4) | ((d[i + 3] >> 6) << 12)), 0x01000193) >>> 0;
+      }
+      if (mx - mn < 6) return ''; // 一色・透明：まだ描かれていない
+      return c.width + 'x' + c.height + ':' + h.toString(36);
+    } catch (e) { return null; }
+  }
+  function cvPlace(c, p) {
+    const r = rectOf(c), lr = cvLayerEl().getBoundingClientRect(), st = p.img.style;
+    const L = (r.left - lr.left) + 'px', T = (r.top - lr.top) + 'px', W = r.width + 'px', H = r.height + 'px';
+    if (st.left !== L) st.left = L;
+    if (st.top !== T) st.top = T;
+    if (st.width !== W) st.width = W;
+    if (st.height !== H) st.height = H;
+  }
+  function cvDrop(c) {
+    const p = cvProxy.get(c); if (!p) return;
+    cvProxy.delete(c);
+    try { p.img.remove(); } catch (e) { /* もうない */ }
+    if (p.url) setTimeout(() => URL.revokeObjectURL(p.url), 3000);
+  }
+  function cvSnap(c, p, fp) {
+    p.fp = fp; p.busy = true;
+    try {
+      c.toBlob((b) => {
+        p.busy = false;
+        if (!b || !cvProxy.has(c) || cvFinger(c) !== fp) return; // 写している間に描き変わった：次の見回りで
+        const old = p.url;
+        p.url = URL.createObjectURL(b);
+        p.img.src = p.url;
+        if (old) setTimeout(() => URL.revokeObjectURL(old), 3000);
+      }, 'image/png');
+    } catch (e) { p.busy = false; p.bad = true; }
+  }
+  function cvRoots() { const out = [document]; try { for (const r of wtDeepRoots()) out.push(r); } catch (e) { /* なし */ } return out; }
+  function cvTick() {
+    if (!isOn() || illustMode() || document.hidden) {
+      if (cvProxy.size && !isOn()) [...cvProxy.keys()].forEach(cvDrop);
+      return;
+    }
+    const vh = innerHeight;
+    for (const c of [...cvProxy.keys()]) if (!c.isConnected) cvDrop(c);
+    let list = [];
+    for (const r of cvRoots()) { try { list.push(...r.querySelectorAll('canvas')); } catch (e) { /* 消えた場所 */ } }
+    for (const c of list) {
+      if (c.closest && c.closest('.ezc-ov, .ezc-layer')) continue;
+      const r = rectOf(c);
+      const near = r.width >= 150 && r.height >= 100 && r.bottom > -vh * 2 && r.top < vh * 3;
+      let p = cvProxy.get(c);
+      if (!near) { if (p) cvDrop(c); continue; }
+      if (c.width < S.minSize || c.height < S.minSize) continue;
+      if (p && (p.bad || p.busy)) { cvPlace(c, p); continue; }
+      const fp = cvFinger(c);
+      if (fp === null) { if (p) p.bad = true; continue; } // 保護されていて読めない
+      if (!fp) continue;
+      if (!p) {
+        const img = document.createElement('img');
+        img.className = 'ezc-cvimg'; img.alt = ''; img.decoding = 'async'; img.setAttribute('aria-hidden', 'true');
+        img.style.cssText = 'position:absolute;opacity:0;pointer-events:none;margin:0;padding:0;border:0;max-width:none;max-height:none;';
+        p = { img, fp: '', url: '', chg: '' };
+        cvProxy.set(c, p); cvOf.set(img, c);
+        cvLayerEl().appendChild(img);
+        cvPlace(c, p);
+        watch(img);
+        cvSnap(c, p, fp);
+        continue;
+      }
+      cvPlace(c, p);
+      if (fp !== p.fp) {
+        // 描き変わった：前の訳はすぐ隠し、絵が落ち着いてから（次の見回りでも同じなら）写し直す
+        const ov = overlays.get(p.img);
+        if (ov) ov.querySelectorAll('.ezc-b, .ezc-c, .ezc-dbgl').forEach((n) => n.remove());
+        if (p.chg === fp) { p.chg = ''; cvSnap(c, p, fp); } else p.chg = fp;
+      } else p.chg = '';
+    }
+  }
+  setInterval(cvTick, 700);
+  addEventListener('scroll', () => { if (cvProxy.size) cvProxy.forEach((p, c) => { if (c.isConnected) cvPlace(c, p); }); }, { passive: true, capture: true });
+  setTimeout(cvTick, 400);
+
   allImgs().forEach(watch);
   // シャドウDOM・iframeの中に増えた画像は下の監視では気づけないので、ときどき見に行く
   // 奥（iframe・シャドウDOM）が無いページでは、たまにだけ見る。画面が裏にあるときは見ない
