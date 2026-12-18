@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.38
+// @version      10.6.39
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -1589,6 +1589,27 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     return v && v.ep !== pageId() ? v.text : '';
   }
 
+  // 自動のメモ更新で、もう書いてある一人称（3つめの欄）は変えさせない（手で「저=私」に直したのが「僕」に戻らないように）。
+  // 一人称を変えたいときは、メモを手で書き換える
+  function keepPronouns(old, next) {
+    const pron = new Map();
+    for (const line of String(old || '').split('\n')) {
+      const f = line.split('｜');
+      if (f.length < 3 || f[1].trim() === '用語') continue;
+      const key = f[0].split(/[=＝]/)[0].trim();
+      const p = f[2].trim();
+      if (key && p && !/^[?？]$/.test(p)) pron.set(key, f[2]);
+    }
+    if (!pron.size) return next;
+    return String(next || '').split('\n').map(line => {
+      const f = line.split('｜');
+      if (f.length < 3 || f[1].trim() === '用語') return line;
+      const key = f[0].split(/[=＝]/)[0].trim();
+      if (!pron.has(key) || f[2].trim() === pron.get(key).trim()) return line;
+      f[2] = pron.get(key);
+      return f.join('｜');
+    }).join('\n');
+  }
   // 訳し終わったあとに裏で更新する（読むのは待たせない）
   async function updateSheet(c0, src, trText) {
     let c = c0;
@@ -1610,6 +1631,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       + `今回の訳文で実際に使われた訳し方に合わせて、メモを更新した全文を出力してください。\n`
       + `人物は1行に「原語=訳語｜性別｜一人称｜話し方・呼び方・関係」、用語は「原語=訳語｜用語｜短い説明」。\n`
       + `「地の文=」で始まる行があれば、そのままいちばん上に残す（書き換えない・消さない）。\n`
+      + `すでにメモにある人物の一人称（3つめの欄）は、書き換えない。\n`
       + (curLang() === 'ko' ? `一人称は原文の言葉ごとに書く（例：나=俺／저=僕）。1つの言葉には訳を1つだけ書く（「나=俺、僕」のように2つ並べない。いちばんよく使う方を1つ選ぶ）。原文で나と저（우리と저희）を使い分ける人物は両方書き、片方しか使わない人物はその1つだけ書く。\n` : '')
       + `話し方は「タメ口」「敬語」と決めつけず、相手ごとに書く（例：ユハンには敬語、弟にはタメ口）。誰に対しても同じときだけ1語でよい。\n`
       + `1人1行・120字くらいまで。話し方は相手（またはグループ）ごとに「敬語／丁寧語／タメ口」とその種類（落ち着いた・親しげな・乱暴な など）、呼び方（二人称・呼び名）を書く。その人らしい語尾は1〜2個だけ書き（例：〜ないのか？、〜でしょ）、たくさん並べない。使わない言い方がはっきりしていれば書く（例：荒い言葉（〜ねえ）は使わない）。肩書き・異名は1〜2個まで。長すぎる既存の項目は、訳名・一人称・呼び方を変えずに短くまとめ直す。\n`
@@ -1618,7 +1640,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       const sm = c.sheetModel.trim() || SHEET_MODELS[c.provider];
       const models = sm ? [sm, ...modelList(c)] : modelList(c); // 安いモデルが使えなければ翻訳用のモデルで
       const res = await withRetry(m => llm(c, OUT_ZH ? `你是一名编辑，负责维护将${LZ().novel}翻译成中文所用的人物和术语笔记。` : OUT_EN ? `You are an editor who maintains character and term notes for translating ${LE().novel} into English.` : `あなたは${L().novel}を日本語に訳すための人物・用語メモを管理する編集者です。`, user, m), models, () => {});
-      const sheet = cutLines(res.replace(/^```\w*\n?|```$/g, '').trim(), 6000);
+      const sheet = cutLines(keepPronouns(old, res.replace(/^```\w*\n?|```$/g, '').trim()), 6000);
       if (sheet) GM_setValue(k, sheet);
     } catch { /* メモの更新に失敗しても翻訳には影響しない */ }
   }
