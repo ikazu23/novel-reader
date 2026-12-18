@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.39
+// @version      10.6.41
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -122,7 +122,7 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
     'ボタンのタップ＝このサイトで翻訳ON/OFF、ドラッグ＝移動。設定は⚙ボタン。訳をタップすると原文が見える。': 'Tap the button = translation ON/OFF, drag = move. Settings: ⚙ button. Tap a translation to see the original.',
     '保存した訳を全部消す': 'Delete all saved translations',
     // メニュー
-    '設定を開く': 'Open settings', 'この話を翻訳し直す（上書き表示）': 'Retranslate this chapter', '訳したページをHTMLで保存': 'Save translated page as HTML', 'ボタンの位置をリセット': 'Reset button position',
+    '設定を開く': 'Open settings', 'おかしい段落だけ訳し直す（安い）': 'Retranslate only broken paragraphs (cheap)', 'この話を翻訳し直す（上書き表示）': 'Retranslate this chapter', '訳したページをHTMLで保存': 'Save translated page as HTML', 'ボタンの位置をリセット': 'Reset button position',
     '下まで読み込んでから翻訳（本文が途中までしか訳されないとき）': 'Load to the end, then translate (if only part is translated)', '本文エリアを手動で選ぶ': 'Pick the text area manually',
     'このサイトでボタンを常に表示（切り替え）': 'Always show the button on this site (toggle)', 'このサイトではボタンを出さない（切り替え）': 'Hide the button on this site (toggle)',
     '診断（ボタンが出ないとき）': 'Diagnose (if the button does not appear)', '本文エリア設定をリセット': 'Reset text area setting',
@@ -293,6 +293,7 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
     "ボタンのタップ＝このサイトで翻訳ON/OFF、ドラッグ＝移動。設定は⚙ボタン。訳をタップすると原文が見える。": "点按按钮＝本网站翻译开/关，拖动＝移动。设置：⚙按钮。点按译文可查看原文。",
     "保存した訳を全部消す": "删除全部已保存的译文",
     "設定を開く": "打开设置",
+    "おかしい段落だけ訳し直す（安い）": "只重译有问题的段落（省钱）",
     "この話を翻訳し直す（上書き表示）": "重新翻译本章",
     "訳したページをHTMLで保存": "将译文页面保存为HTML",
     "ボタンの位置をリセット": "重置按钮位置",
@@ -3618,16 +3619,19 @@ ${body}</main></body></html>`;
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
+  // 「おかしい段落だけ訳し直す」：保存済みの訳の、韓国語が残った・ずれた段落だけを直す（1話に1回の自動の直しを使ったあとでも）
+  let fixBadOnce = false;
   async function translateInPlace(force) {
-    if (busy) return;
+    if (busy) { fixBadOnce = false; return; }
     if (OUT_X && curLang() === OUT_LANG) return ui.toast(OUT_ZH ? '此页面已经是中文' : 'This page is already in English');
     // カカオの演出ビューアのように、表示中の数文だけが文字になっている作りなら「表示中の文だけ訳す」
     // カカオページは、グループの大小に関係なくいつも「表示中の文を文字だけ差し替え」で訳す
     // （要素を作り替えるとビューアが壊れるため。訳した文は全グループ分まとめて記録・保存される）
     if (/page\.kakao/.test(location.host)) return translateShown(force);
     const live = [...applied.keys()].some(e => e.isConnected);
-    if (inPlaceOn && live && !force) return restore();
-    if (inPlaceOn && (!live || force)) restore();
+    if (inPlaceOn && live && !force && !fixBadOnce) return restore();
+    if (inPlaceOn && (!live || force || fixBadOnce)) restore();
+    const fixNow = fixBadOnce; fixBadOnce = false;
 
     if (postypeShowsJa()) return ui.toast('Postypeの自動翻訳（日本語）が表示されています。ページの「原文を見る」で韓国語に切り替えてから「訳」を押してください', 8000);
     const roots = findBodies();
@@ -3654,7 +3658,10 @@ ${body}</main></body></html>`;
       const c0 = cfg();
       const bad = cached.filter((t, i) => needsFix(t, srcs[i])).length;
       // 自動修正は1話につき1回だけ（わざと韓国語の演出などで毎回料金がかかるのを防ぐ）
-      if (!bad || !c0.key || GM_getValue(key + ':fx')) return ui.toast(bad ? `保存済みの${provName()}版の訳を表示中（${bad}段落は${L().name}のまま。「再翻訳」で訳し直せます）` : `保存済みの${provName()}版の訳を表示中`, bad ? 4000 : 2500);
+      // 自動の直しを使ったあと：お知らせのボタンで、その段落だけ直せる（イカ墨ノベルの中など、メニューが出せない画面でも）
+      if (bad && c0.key && GM_getValue(key + ':fx') && !fixNow)
+        return ui.toastAct(`保存済みの${provName()}版の訳を表示中（${bad}段落は${L().name}のまま・ずれている）`, 'その段落だけ直す', () => { fixBadOnce = true; translateInPlace(false); });
+      if (!bad || !c0.key || (GM_getValue(key + ':fx') && !fixNow)) return ui.toast(bad ? `保存済みの${provName()}版の訳を表示中（${bad}段落は${L().name}のまま。メニューの「おかしい段落だけ訳し直す」で、その段落だけ直せます）` : fixNow ? '直す段落はありませんでした' : `保存済みの${provName()}版の訳を表示中`, bad ? 5000 : 2500);
       GM_setValue(key + ':fx', 1);
       // 保存済みの訳に韓国語が残っていたら、その段落だけ自動で直す
       setBusy(true);
@@ -3755,9 +3762,10 @@ ${body}</main></body></html>`;
       updateSheet(c, src, tr.filter(t => t != null).map(stripTags).join('\n\n'));
       const msgs = [];
       if (blockedSet.size) msgs.push(`${blockedSet.size}段落はブロックされ原文のまま`);
-      if (left) msgs.push(`${left}段落は${L().name}のまま。「再翻訳」を試してください`);
+      if (left) msgs.push(`${left}段落は${L().name}のまま`);
       if (left && lastErr) msgs.push('エラー: ' + lastErr.message);
-      ui.toast(msgs.length ? `完了（${msgs.join('／')}）` : `完了（${els.length}段落）`, msgs.length ? 6000 : 3000);
+      if (left) ui.toastAct(`完了（${msgs.join('／')}）`, 'その段落だけ直す', () => { fixBadOnce = true; translateInPlace(false); });
+      else ui.toast(msgs.length ? `完了（${msgs.join('／')}）` : `完了（${els.length}段落）`, msgs.length ? 6000 : 3000);
     } catch (e) {
       ui.toast('エラー: ' + e.message);
     } finally {
@@ -4119,6 +4127,8 @@ ${body}</main></body></html>`;
         border-radius: 14px; background: rgba(24,28,40,.9); color: #fff; font: 500 13.5px/1.55 system-ui, sans-serif;
         box-shadow: 0 8px 24px rgba(0,0,0,.22); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
         animation: kz-pop .22s ease-out; pointer-events: none; }
+      .toast .tact { pointer-events: auto; display: inline-block; margin-left: 10px; padding: 4px 12px; border: 0; border-radius: 999px;
+        background: #11b8b8; color: #fff; font: 600 13px/1.4 system-ui, sans-serif; cursor: pointer; vertical-align: middle; }
       @keyframes kz-pop { from { opacity: 0; transform: translate(-50%, -8px); } to { opacity: 1; transform: translate(-50%, 0); } }
       iframe.panel { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; padding: 0; margin: 0;
         z-index: 2147483647; background: transparent; display: block; }
@@ -4591,6 +4601,14 @@ ${body}</main></body></html>`;
         if (!hideMs && /エラー|失敗|見つかりません|読み込めません|できません|Error|failed|not found|Cannot|错误|失败|找不到|无法/i.test(m)) hideMs = 8000;
         if (hideMs) toastTimer = setTimeout(() => { toastEl.hidden = true; }, hideMs);
       },
+      // ボタン付きのお知らせ（ボタンだけ押せる。ほかはいつも通り下に届く）
+      toastAct: (m, label, fn, hideMs) => {
+        ui.toast(m, hideMs || 10000);
+        const b = document.createElement('button');
+        b.className = 'tact'; b.type = 'button'; b.textContent = trUI(label);
+        b.addEventListener('click', e => { e.stopPropagation(); clearTimeout(toastTimer); toastEl.hidden = true; try { fn(); } catch (er) { console.warn(er); } });
+        toastEl.appendChild(b);
+      },
       fabText: () => fab.dataset.l || fab.textContent,
       uiScale: () => uiScale,
       // 表示だけ変える（挿絵の状態などは変えない）：今の画面で押すと何が起きるか
@@ -4683,6 +4701,7 @@ ${body}</main></body></html>`;
 
   // ---------- メニュー ----------
   GM_registerMenuCommand('設定を開く', () => { ui.open(); ui.settings(true); });
+  GM_registerMenuCommand('おかしい段落だけ訳し直す（安い）', () => { fixBadOnce = true; translateInPlace(false); });
   GM_registerMenuCommand('この話を翻訳し直す（上書き表示）', () => translateInPlace(true));
   GM_registerMenuCommand('対訳表示（原文を下に並べる）の切り替え', () => {
     const c = GM_getValue('cfg', {}); c.bili = !c.bili; GM_setValue('cfg', c); syncBili();
