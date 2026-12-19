@@ -410,7 +410,12 @@ final class KzBrowserViewController: UIViewController, WKNavigationDelegate, WKU
         return prefs.bool(forKey: "kzb.pc:" + h)
     }
     private func uaFor(_ url: URL?) -> String { isPc(url) ? desktopUA : mobileUA }
-    private func openSite(_ i: Int) { go(prefs.string(forKey: "kzb.last:\(i)") ?? Self.sites[i].1) }
+    private func openSite(_ i: Int) {
+        var u = prefs.string(forKey: "kzb.last@" + Self.sites[i].2)
+        // 前の版は並び順の番号で覚えていた：そのサイトのページのときだけ使う
+        if u == nil, let old = prefs.string(forKey: "kzb.last:\(i)"), siteOf(URL(string: old)) == i { u = old }
+        go(u ?? Self.sites[i].1)
+    }
     private func go(_ s: String) {
         guard let u = URL(string: s) else { return }
         wv.customUserAgent = uaFor(u)
@@ -483,7 +488,7 @@ final class KzBrowserViewController: UIViewController, WKNavigationDelegate, WKU
         if let s = webView.url?.absoluteString, s.hasPrefix("http") {
             prefs.set(s, forKey: "kzb.last")
             let i = siteOf(webView.url)
-            if i >= 0 { prefs.set(s, forKey: "kzb.last:\(i)") }
+            if i >= 0 { prefs.set(s, forKey: "kzb.last@" + Self.sites[i].2) } // サイト名で覚える（並び順ではなく）
         }
     }
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { markSite(webView.url) }

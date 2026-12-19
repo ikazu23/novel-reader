@@ -165,7 +165,7 @@ namespace IkasumiNovel
                 {
                     Prefs.Set("kzb.last", url);
                     var i = SiteOf(url);
-                    if (i >= 0) Prefs.Set("kzb.last:" + i, url);
+                    if (i >= 0) Prefs.Set("kzb.last@" + Sites[i][2], url); // サイト名で覚える（並び順ではなく）
                 }
             };
             core.ProcessFailed += (s, e) =>
@@ -264,7 +264,13 @@ namespace IkasumiNovel
             btnBack.Enabled = view.CoreWebView2 != null && view.CoreWebView2.CanGoBack;
         }
 
-        void OpenSite(int i) { Go(Prefs.Get("kzb.last:" + i) ?? Sites[i][1]); }
+        void OpenSite(int i)
+        {
+            var u = Prefs.Get("kzb.last@" + Sites[i][2]);
+            // 前の版は並び順の番号で覚えていた：そのサイトのページのときだけ使う
+            if (u == null) { var old = Prefs.Get("kzb.last:" + i); if (old != null && SiteOf(old) == i) u = old; }
+            Go(u ?? Sites[i][1]);
+        }
 
         void GoTyped()
         {

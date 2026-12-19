@@ -375,7 +375,7 @@ public class KzBrowserActivity extends Activity {
                 if (url != null && url.startsWith("http")) {
                     SharedPreferences.Editor ed = prefs.edit().putString("last", url);
                     int si = siteOf(url);
-                    if (si >= 0) ed.putString("last:" + si, url);
+                    if (si >= 0) ed.putString("last@" + SITES[si][2], url); // サイトごとの最後のページ（並び順ではなくサイト名で覚える）
                     ed.apply();
                 }
             }
@@ -434,7 +434,12 @@ public class KzBrowserActivity extends Activity {
         return -1;
     }
 
-    private void openSite(int i) { go(prefs.getString("last:" + i, SITES[i][1])); }
+    private void openSite(int i) {
+        String u = prefs.getString("last@" + SITES[i][2], null);
+        // 前の版は並び順の番号で覚えていた：そのサイトのページのときだけ使う（タブを足して番号がずれても、別のサイトを開かない）
+        if (u == null) { String old = prefs.getString("last:" + i, null); if (old != null && siteOf(old) == i) u = old; }
+        go(u != null ? u : SITES[i][1]);
+    }
 
     private void markSite(String url) {
         int cur = siteOf(url);
