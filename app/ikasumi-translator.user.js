@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.52
+// @version      10.6.53
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -632,8 +632,29 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   // 本の装飾ではないので、ただの文字として扱う。単語メモの印（ko-note-mark）・自分の訳の欄（ko-tr）は訳す文字に入れない
   const KZN_PLAIN = ['kw', 'ko-new', 'ko-untr', 'sh'];
   const KZN_SKIP = ['ko-note-mark', 'ko-tr', 'ko-tr-input'];
+  // 起点：作品名は《》の中、話の名前は「第◯章 …」（スマホ版は今訳している章の見出し）
+  const qdClean = t => String(t || '').replace(/《[^》]*》/, '').replace(/\s*[_\-–|｜]\s*(小说在线阅读|起点中文网|起点女生网|阅文).*$/, '').replace(/\s+/g, ' ').trim();
+  function qdTitle() {
+    const CH = /第\s*[〇零一二两三四五六七八九十百千万\d]+\s*[章节回话卷]/;
+    try {
+      if (qdOn()) {
+        const hit = e => e && /^H[1-6]$|title|chapter/i.test(e.tagName + ' ' + (e.className || '')) && CH.test(e.textContent || '') && (e.textContent || '').trim().length < 80;
+        const inner = qdCur.querySelector('h1,h2,h3,[class*=title]');
+        if (inner && CH.test(inner.textContent || '') && inner.textContent.trim().length < 80) return qdClean(inner.textContent);
+        for (let e = qdCur, up = 0; e && up < 3; e = e.parentElement, up++) {
+          for (let p = e.previousElementSibling, n = 0; p && n < 6; p = p.previousElementSibling, n++) {
+            if (hit(p)) return qdClean(p.textContent);
+            const h = p.querySelector && [...p.querySelectorAll('h1,h2,h3,[class*=title]')].reverse().find(x => CH.test(x.textContent || '') && x.textContent.trim().length < 80);
+            if (h) return qdClean(h.textContent);
+          }
+        }
+      }
+    } catch { /* 見つからなければページの題名 */ }
+    return qdClean(document.title);
+  }
   const pageTitle = () => {
     const d = mark();
+    if (!d.kztlWork && isQidian()) return [workName(), qdTitle()].filter(Boolean).join(' ');
     return d.kztlWork ? [d.kztlTitle, d.kztlEpTitle].filter(Boolean).join(' ') || document.title : document.title;
   };
 
@@ -1594,13 +1615,17 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   // タイトルの数字（話数）を伏せたものを作品のキーにする
   // ---------- 作品ごとの記録（人物・用語メモと「前の話の最後」）----------
   // 作品の見分け方：カカオはアドレスの作品番号、それ以外はタイトルから話数やサイト名を除いたもの
-  const workName = () => (mark().kztlWork ? mark().kztlTitle || mark().kztlWork : document.title)
+  const workName = () => (!mark().kztlWork && isQidian() && /《(.+?)》/.test(document.title)) ? document.title.match(/《(.+?)》/)[1].trim() : workNameRaw();
+  const workNameRaw = () => (mark().kztlWork ? mark().kztlTitle || mark().kztlWork : document.title)
     .replace(/\s*[|｜\-–:]\s*(카카오페이지|카카오 페이지|리디북스|리디|RIDI|RIDIBOOKS|네이버 ?시리즈|NAVER|문피아|MUNPIA|노벨피아|NOVELPIA|조아라|JOARA|포스타입|POSTYPE|블라이스|BLICE|원스토리|ONESTORE|밀리의 ?서재|북큐브|미스터블루|봄툰|레진|교보문고|예스24|알라딘)[^|｜]*$/i, '')
     .replace(/\d+\s*(화|話|권|편|회|부)?/g, '#').replace(/\s+/g, ' ').trim();
   function workKey() {
     if (mark().kztlWork) return 'ikasumi:' + mark().kztlWork;
     const m = location.pathname.match(/\/content\/(\d+)/);
     if (/kakao/.test(location.host) && m) return 'kakao:' + m[1];
+    // 起点：本の番号（章ごとに別の作品にならないように）
+    const q = isQidian() && location.pathname.match(/\/(?:chapter|book|info)\/(\d+)/);
+    if (q) return 'qidian:' + q[1];
     return location.host + ':' + workName();
   }
   const oldSheetKey = () => 'sheet:' + location.host + ':' + document.title.replace(/\d+/g, '#').replace(/\s+/g, ' ').trim();
@@ -3560,7 +3585,19 @@ ${body}</main></body></html>`;
   // ---------- 作品ごとに全話まとめて保存 ----------
   // 訳した話は「リーダー用データ」をこの端末に控えておく（ページを開かなくても後でまとめて書き出せる）
   const epKey = () => 'ep:' + workKey() + '|' + pageId() + '@' + prov() + (OUT_X ? '#' + OUT_LANG : '');
-  const epNum = t => { const m = String(t || '').match(/(\d+)\s*(?:화|話|회|回)/) || String(t || '').match(/(\d+)(?!.*\d)/); return m ? +m[1] : null; };
+  // 漢数字（第一百三十二章 など）を数にする
+  const cnNum = s => {
+    if (/^\d+$/.test(s)) return +s;
+    const D = { 〇: 0, 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 }, U = { 十: 10, 百: 100, 千: 1000 };
+    let total = 0, sec = 0, num = 0;
+    for (const c of s) {
+      if (c in D) num = D[c];
+      else if (c in U) { sec += (num || 1) * U[c]; num = 0; }
+      else if (c === '万') { total += (sec + num) * 10000; sec = 0; num = 0; }
+    }
+    return total + sec + num;
+  };
+  const epNum = t => { const cn = String(t || '').match(/第\s*([〇零一二两三四五六七八九十百千万\d]+)\s*[章节回话]/); if (cn) return cnNum(cn[1]); const m = String(t || '').match(/(\d+)\s*(?:화|話|회|回)/) || String(t || '').match(/(\d+)(?!.*\d)/); return m ? +m[1] : null; };
   let snapTimer = 0;
   // 本文の段落の6割以上が訳されていない（原文のまま）なら「ほとんど訳されていない」
   // ページの言語には頼らず、訳文（日本語）そのものを見る：ハングルが残る／かなが無く漢字だけ（中国語）／かな・漢字が無く英字だけ（英語）
