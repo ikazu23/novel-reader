@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.48
+// @version      10.6.49
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -767,6 +767,44 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   }
   // 起点：段落のうしろのコメント数（「357」のような数字だけの印）は訳す文字に入れない
   const qdBadge = ch => isQidian() && (ch.matches('.review, .review-count, .comment-count, [class*="review"], [data-segid]') || /^\s*\d{1,6}\s*$/.test(ch.textContent || ''));
+  // ---------- 文字をわざと崩して表示している章か（AIを使わずに調べる・料金なし）----------
+  // 起点・晋江の有料章などは、HTMLの文字を別の字にすり替えて、専用フォントで正しい字の形に見せていることがある。
+  // そのまま送ると、すり替えた字を訳してしまう（意味のない訳に料金がかかる）。訳す前に見つけて、送らずに知らせる
+  const ZH_COMMON = new Set('的一是不了人我在有他这中大来上个到说们为子和你地出道也时年得就那要下以生会自着去之过家学对可她里后小么心多天而能好都然没日于起还发成事只作当想看文无开手十用主行方又如前所本见经头面公同三已老从动两长知样现分将外但身些与高意进把法此实回二理点月明其种声全工己话儿者向情部正名定女问力机给等几很最间新什打便位因重被走四第门相次东口使西再真听气信少关并内加化由却先山五太水万眼体别处总才场书比住九笑通目报立马命张活难神数件安表原车白应路期叫死常提感金何更反合放做系计或利受光王果亲界及今务制解各任至清物台象记边共风战干接它许八特觉望直服林题建南度色字请交爱让认算论百吃义怎元术结六功指思非流每青管夫连远资跟带花快条变联言往展该领传近留红决周保达办运半候七必城父强步完深即求品士转量空甚众轻程告江语英满式李息写呢识极令黄德收脸钱倒未持取始双越史千片容像找友孩站改议形早房音火际则首单据导影失拿网香似专石若兵弟谁校读志飞观争究包组造落视离虽坏兴切团跑尔群叶奶');
+  const ZH_BI = '一个 没有 什么 自己 我们 他们 知道 这个 那个 起来 时候 就是 不是 可以 已经 还是 现在 这样 出来 一下 怎么 看着 一样 一点 因为 所以 但是 如果 虽然 然后 只是 不过 这么 那么 这些 那些 之后 之前 的时候 下来 过来 回来 一些 一种 一次 一直 东西 事情 心中 心里 身上 脸上 眼中 眼睛 声音 地方 问题 意思 不能 不会 不要 可能 应该 觉得 看到 听到 开始 还有 也是 都是 只能 一声 一眼 之中 之间 所有 而是 便是 却是 有些 这里 那里 哪里 准备 发现 感觉 突然 似乎 当然 其中 两人 众人 少女 父亲 母亲 主角 世界'.split(' ');
+  function scrambled(els, src) {
+    try {
+      // ①私用領域の文字（専用フォントでだけ字になる記号）
+      const pua = (src.match(/[\uE000-\uF8FF]|[\uDB80-\uDBFF][\uDC00-\uDFFF]/g) || []).length;
+      if (pua >= 3) return '専用フォントの記号の字';
+      // ②飾り（::before / ::after）で本文の字を足している・並べ替えている
+      let pse = 0, ord = 0;
+      for (const el of els.slice(0, 80)) {
+        for (const n of [el, ...el.querySelectorAll('*')].slice(0, 60)) {
+          for (const ps of ['::before', '::after']) {
+            const c = getComputedStyle(n, ps).content;
+            if (c && c !== 'none' && c !== 'normal' && /[\u4E00-\u9FFF]/.test(c)) pse++;
+          }
+          if (n !== el) { const cs = getComputedStyle(n); if ((cs.order && cs.order !== '0') || (cs.position === 'absolute' && /[\u4E00-\u9FFF]/.test(n.textContent || ''))) ord++; }
+        }
+      }
+      if (pse >= 3) return '飾りで足された字';
+      if (ord >= 5) return '並べ替えられた字';
+      // ③字の並びが中国語の文章になっていない（よく使う字・よく使う2字の言葉の割合）
+      const han = (src.match(/[\u4E00-\u9FFF]/g) || []);
+      if (han.length >= 150) {
+        const common = han.filter(c => ZH_COMMON.has(c)).length / han.length;
+        if (common < 0.4) return 'よく使う字がほとんどない';
+      }
+      if (han.length >= 300) {
+        const h = han.join('');
+        let n = 0;
+        for (const b of ZH_BI) for (let i = h.indexOf(b); i >= 0; i = h.indexOf(b, i + 1)) n++;
+        if (n * 100 / h.length < 1) return 'ふつうの言葉の並びがない';
+      }
+    } catch { /* 調べられないときは止めない */ }
+    return '';
+  }
   function inNonBody(el, stopAt) {
     if (isQidian() && qdNoise(el, stopAt)) return true;
     for (let e = el; e && e.nodeType === 1 && e !== stopAt; e = e.parentElement) {
@@ -3753,6 +3791,11 @@ ${body}</main></body></html>`;
 
     const c = cfg();
     if (!c.key) { ui.open(); ui.status('APIキーを設定してください'); return ui.settings(true, 'novel'); }
+    // 文字が崩されている章は送らない（中国語のときだけ調べる。AIは使わない）
+    if (curLang() === 'zh' && !force) {
+      const why = scrambled(els, src);
+      if (why) return ui.toast(`この章は文字が崩されていて訳せません（${why}）。送っていないので料金はかかっていません`, 8000);
+    }
 
     // 段落ごとの記録にある段落は、そのまま使う（料金なし）
     const pm = force ? {} : getParaMap();
