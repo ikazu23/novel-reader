@@ -25,6 +25,7 @@ namespace IkasumiNovel
             new[] { "カカオ", "https://page.kakao.com/", "kakao.com" },
             new[] { "Postype", "https://www.postype.com/", "postype.com" },
             new[] { "晋江", "https://www.jjwxc.net/", "jjwxc.net" },
+            new[] { "起点", "https://www.qidian.com/", "qidian.com" },
             new[] { "AO3", "https://archiveofourown.org/", "archiveofourown.org" },
             new[] { "Munpia", "https://www.munpia.com/", "munpia.com" },
         };

@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.45
+// @version      10.6.48
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -556,7 +556,7 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
     if (set === 'auto') {
       if (langSticky.has(id)) lang = langSticky.get(id);
       else if (/ridibooks|kakao\.com/.test(location.host)) lang = 'ko'; // 韓国のサイトはいつも韓国語
-      else if (/(^|\.)jjwxc\.(net|com)$/.test(location.host)) lang = 'zh'; // 晋江はいつも中国語
+      else if (/(^|\.)(jjwxc\.(net|com)|qidian\.com)$/.test(location.host)) lang = 'zh'; // 晋江・起点はいつも中国語
       else {
         let mb = null, texts = [];
         try {
@@ -752,7 +752,23 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   const NON_BODY = /comment|reply|review|recommend|related|banner|footer|header|(^|[\s_-])nav|gnb|lnb|toolbar|sidebar|share|ranking|popular|advert|(^|[\s_-])ad([\s_-]|$)|episode[-_]?list|series[-_]?list|other[-_]?(book|work)|댓글|추천|리뷰/i;
   // 名前に comment などが入っていても本文の入れ物（晋江の段落コメント付き本文など）
   const BODY_OK = /paragraph_?comment_?content|noveltext|novelbody|userstuff|chapter[-_]?(content|text|body)|read[-_]?content/i;
+  // 起点中文網：本文の外（本章说＝章のコメント、段落コメントの吹き出し、アプリへの案内など）
+  function isQidian() { return /(^|\.)qidian\.com$/.test(location.hostname); }
+  const QD_UI = /^(本章说|讨论热烈|上起点App|同人创作|下载txt|听书|书友圈|菜单|目录|上一章|下一章|投月票|打赏|推荐票|月票|加入书架|段评|章评|全部评论|\d+条评论|热门评论)/;
+  function qdNoise(el, stopAt) {
+    if (QD_UI.test((el.textContent || '').trim())) return true;
+    for (let e = el; e && e.nodeType === 1 && e !== stopAt; e = e.parentElement) {
+      const t = (e.textContent || '').trim();
+      if (e !== el && QD_UI.test(t)) return true; // 「本章说」などで始まるまとまりの中
+      // 段落コメントの吹き出し（アイコンの画像＋短い文）
+      if (t.length < 400 && e.querySelector && e.querySelector('img') && !(e.tagName === 'MAIN' || /read-content|chapter-content/.test(e.className || ''))) return true;
+    }
+    return false;
+  }
+  // 起点：段落のうしろのコメント数（「357」のような数字だけの印）は訳す文字に入れない
+  const qdBadge = ch => isQidian() && (ch.matches('.review, .review-count, .comment-count, [class*="review"], [data-segid]') || /^\s*\d{1,6}\s*$/.test(ch.textContent || ''));
   function inNonBody(el, stopAt) {
+    if (isQidian() && qdNoise(el, stopAt)) return true;
     for (let e = el; e && e.nodeType === 1 && e !== stopAt; e = e.parentElement) {
       if (/^(A|BUTTON|NAV|HEADER|FOOTER|ASIDE|FORM|TEXTAREA|INPUT|SELECT)$/.test(e.tagName)) return true;
       const role = e.getAttribute('role');
@@ -806,6 +822,11 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     const mb = markedBody();
     if (mb) return mark().kztlEp ? [mb] : []; // 目印のあるアプリで話をひらいていないとき（本棚・目次）は訳さない
     const sb = siteBody();
+    if (sb && isQidian()) {
+      // 起点：1章だけ（「訳」を押したときに画面に出ていた章）
+      const c = qdOn() ? qdCur : qdPick();
+      if (c) return [c];
+    }
     if (sb && ko(sb.textContent) > 0) return [sb];
     const saved = GM_getValue('sel:' + location.host);
     if (saved) {
@@ -1675,6 +1696,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   // サイトごとの本文の入れ物（見つからなければ自動で探す）
   const SITE_BODY = [
     [/(^|\.)jjwxc\.(net|com)$/, 'div.noveltext, #novelbody, .noveltext, #content'],
+    [/(^|\.)qidian\.com$/, 'main, .read-content.j_readContent, #r-content, .chapter-content'], // 起点中文網（PC・スマホ・旧版）。章ごとの本文の入れ物
     [/(^|\.)(archiveofourown\.org|ao3\.org)$/, '#workskin, #chapters'], // AO3：題名・あらすじ・前書き・本文・後書き
     [/(^|\.)postype\.com$/, '#post-content, .post-content'], // Postype：投稿の本文（おすすめ投稿やコメントは入れない）
   ];
@@ -1757,7 +1779,43 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   let lastText = '', lastHref = '';
   let copyCtx = null; // 上書きモードのとき：ページの並びどおりにコピーを組み立てるための情報
   // 話の見分けはアドレスの「?」「#」より前だけで行う（読み進めると末尾が変わるサイトがあるため）
-  const pageId = () => location.host + location.pathname + (mark().kztlEp ? '#' + mark().kztlEp : '');
+  // 起点のスマホ版は1ページに何章も続けて出る。訳す・保存するのは「訳」を押したときに画面に出ていた1章だけ（qdCur）
+  let qdCur = null;
+  const qdPaths = new WeakMap();
+  const QD_SEL = 'main, .read-content.j_readContent, #r-content, .chapter-content';
+  function qdChapters() {
+    const all = [...document.querySelectorAll(QD_SEL)].filter(e => ko(e.textContent) > 0);
+    return all.filter(e => !all.some(o => o !== e && o.contains(e)));
+  }
+  // 画面にいちばん大きく出ている章
+  function qdPick() {
+    let best = null, bv = -1;
+    for (const e of qdChapters()) {
+      const r = e.getBoundingClientRect();
+      const v = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+      if (v > bv) { bv = v; best = e; }
+    }
+    return best;
+  }
+  // 章の住所：本のID＋章のID（見つからなければ章の書き出しから作る）。一度決めたら変えない（訳したあとの文字で変わらないように）
+  function qdPathOf(e) {
+    if (qdPaths.has(e)) return qdPaths.get(e);
+    const book = (location.pathname.match(/\/chapter\/(\d+)/) || [])[1] || location.pathname;
+    let cid = '';
+    for (let x = e; x && x.nodeType === 1 && !cid; x = x.parentElement) {
+      const m = String(x.id || '').match(/\d{5,}/) || Object.values(x.dataset || {}).join(' ').match(/\b\d{6,}\b/);
+      if (m) cid = m[0];
+      if (x === document.body) break;
+    }
+    if (!cid) cid = 'h' + hash((e.textContent || '').replace(/\s+/g, '').slice(0, 300));
+    const p = '/chapter/' + book + '/' + cid + '/';
+    qdPaths.set(e, p);
+    return p;
+  }
+  const qdOn = () => isQidian() && qdCur && qdCur.isConnected;
+  const pagePath = () => (qdOn() ? qdPathOf(qdCur) : location.pathname);
+  const pageLoc = () => (qdOn() ? qdPathOf(qdCur) : location.pathname + location.search);
+  const pageId = () => location.host + pagePath() + (mark().kztlEp ? '#' + mark().kztlEp : '');
   function setLast(t) { lastText = t || ''; lastHref = pageId(); ui.canCopy(!!lastText); }
   function copyText() {
     if (!EXPORT_OK) return;
@@ -2112,6 +2170,7 @@ ${bodyHtml}
         const tag = ch.tagName;
         if (tag === 'BR') { out += '<br>'; continue; }
         if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+        if (qdBadge(ch)) continue;
         if (onKzNovel() && ch.classList) { // イカ墨ノベルの単語帳の下線・単語メモの印は、原文の装飾として写さない
           if (KZN_SKIP.some(c => ch.classList.contains(c))) continue;
           if (KZN_PLAIN.some(c => ch.classList.contains(c))) { out += walk(ch, base); continue; }
@@ -2179,7 +2238,7 @@ ${bodyHtml}
     await prepBodies(cfg(), [el]);
     const paras = el.innerText.split(/\n+/).map(s => s.trim()).filter(Boolean);
     const src = paras.join('\n\n');
-    const key = tagged('cache:' + hash(location.pathname + location.search + src));
+    const key = tagged('cache:' + hash(pageLoc() + src));
 
     const cached = !force && GM_getValue(key);
     if (cached) { const cc = cleanBlock(cached); ui.render(cc); setLast(cc); return ui.status(`保存済みの${provName()}版の訳を表示中`); }
@@ -2366,6 +2425,7 @@ ${bodyHtml}
         const tag = ch.tagName;
         if (tag === 'BR' || tag === 'WBR') { out += ' '; continue; }
         if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+        if (qdBadge(ch)) continue;
         // イカ墨ノベルの単語帳の下線（.kw）は装飾ではないので、ただの文字として送る。単語メモの印は訳す文字に入れない
         if (onKzNovel() && ch.classList) {
           if (KZN_SKIP.some(c => ch.classList.contains(c))) continue;
@@ -2731,7 +2791,7 @@ ${bodyHtml}
   const liveQueue = new Map();  // 原文 → 要素（訳待ち）
   const groupIds = new WeakMap();
   let groupSeq = 0;
-  const liveKey = () => tagged('live:' + location.host + location.pathname);
+  const liveKey = () => tagged('live:' + location.host + pagePath());
   const liveSave = () => { try { if (liveData) GM_setValue(liveData.key || liveKey(), liveData); } catch { /* 保存できなくても続ける */ } };
 
   function groupOf(el) {
@@ -3631,6 +3691,14 @@ ${body}</main></body></html>`;
     // カカオページは、グループの大小に関係なくいつも「表示中の文を文字だけ差し替え」で訳す
     // （要素を作り替えるとビューアが壊れるため。訳した文は全グループ分まとめて記録・保存される）
     if (/page\.kakao/.test(location.host)) return translateShown(force);
+    if (isQidian() && siteBody()) {
+      // 起点：画面の章が、訳している章と違えば、その章を新しく訳す（前の章の訳はそのまま残す）
+      const pick = qdPick();
+      if (pick && pick !== qdCur) {
+        if (inPlaceOn) { stopLive(); stopKeep(); applied.clear(); inPlaceOn = false; ui.fabLabel('訳'); }
+        qdCur = pick;
+      }
+    }
     const live = [...applied.keys()].some(e => e.isConnected);
     if (inPlaceOn && live && !force && !fixBadOnce) return restore();
     if (inPlaceOn && (!live || force || fixBadOnce)) restore();
@@ -3645,7 +3713,7 @@ ${body}</main></body></html>`;
     copyCtx = null;
     const srcs = els.map(serialize);
     const src = srcs.map(stripTags).join('\n\n');
-    lastCacheBase = 'cache2:' + hash(location.pathname + location.search + src); // 「この話の訳を消す」で使う
+    lastCacheBase = 'cache2:' + hash(pageLoc() + src); // 「この話の訳を消す」で使う
     lastSrcs = srcs;
     const key = tagged(lastCacheBase);
 
@@ -5076,7 +5144,7 @@ ${body}</main></body></html>`;
         const els = roots.flatMap((r) => collectParas(r).filter((el) => !inNonBody(el, r) && !isUiWord(el.textContent)));
         const srcs = els.map(serialize);
         const src = srcs.map(stripTags).join('\n\n');
-        const base = 'cache2:' + hash(location.pathname + location.search + src);
+        const base = 'cache2:' + hash(pageLoc() + src);
         del(base); del(base + ':fx');
         srcs.forEach((x) => drop.add(x));
       }
@@ -5092,7 +5160,7 @@ ${body}</main></body></html>`;
         if (n) GM_setValue(k, m);
       });
     }
-    del('live:' + location.host + location.pathname); // カカオの表示中翻訳
+    del('live:' + location.host + pagePath()); // カカオの表示中翻訳
     del('ep:' + workKey() + '|' + pageId()); // 話の控え
     liveData = null;
     let ni = 0; try { if (wtApi && wtApi.clearPage) ni = wtApi.clearPage(); } catch { /* 挿絵なし */ }
@@ -5161,7 +5229,7 @@ ${body}</main></body></html>`;
   function pageKind() {
     const h = location.hostname;
     if (/(^|\.)comic\.naver\.com$/.test(h)) return 'wt';
-    if (/jjwxc|archiveofourown|munpia/.test(h)) return 'novel';   // Munpia は本文が canvas の絵（文字）なので、漫画とまちがえない
+    if (/jjwxc|qidian|archiveofourown|munpia/.test(h)) return 'novel';   // Munpia は本文が canvas の絵（文字）なので、漫画とまちがえない
     // Postype：トップや一覧は表紙の画像が多いので切り替えない。投稿のページだけ、本文の中身で決める
     if (/(^|\.)postype\.com$/.test(h)) {
       const pc = /\/post\//.test(location.pathname) && document.querySelector('#post-content, .post-content');

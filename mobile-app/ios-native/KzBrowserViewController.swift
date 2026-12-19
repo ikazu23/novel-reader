@@ -19,6 +19,7 @@ final class KzBrowserViewController: UIViewController, WKNavigationDelegate, WKU
         ("カカオ", "https://page.kakao.com/", "kakao.com"),
         ("Postype", "https://www.postype.com/", "postype.com"),
         ("晋江", "https://www.jjwxc.net/", "jjwxc.net"),
+        ("起点", "https://www.qidian.com/", "qidian.com"),
         ("AO3", "https://archiveofourown.org/", "archiveofourown.org"),
         ("Munpia", "https://www.munpia.com/", "munpia.com"),
     ]
