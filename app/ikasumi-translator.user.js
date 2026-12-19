@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.51
+// @version      10.6.52
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -85,7 +85,12 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
     '作品メモを自動で作る（人物・一人称・口調を話をまたいで統一）': 'Build work notes automatically (keeps names, pronouns and tone consistent across chapters)',
     '作品メモの更新に使うモデル（空欄で既定。ClaudeはHaikuで安く）': 'Model for updating notes (blank = default; Claude uses Haiku to save cost)',
     'この作品のメモ': 'Notes for this work', '（自動更新・手で直してもOK。作品のページで開いたときに表示）': '(updated automatically; you can edit it. Shown when opened on a page of the work)',
-    '追加の指示（1行に1つ。作品ごとに書き分けてOK）': 'Extra instructions (one per line; can be per work)',
+    '追加の指示・韓国語のサイト用（1行に1つ。作品ごとに書き分けてOK）': 'Extra instructions for Korean sites (one per line; can be per work)',
+    '追加の指示・中国語のサイト用（起点・晋江など）': 'Extra instructions for Chinese sites (Qidian, Jinjiang, etc.)',
+    '中国語の人名の書き方': 'How to write Chinese names',
+    '漢字のまま（林動）': 'Keep kanji (林動)',
+    '漢字＋最初だけ読み（林動（リン・ドン））': 'Kanji + reading the first time',
+    'カタカナ（リン・ドン）': 'Katakana (リン・ドン)',
     '例：『作品名』主人公ソン・ユハン（男）の一人称は地の文・台詞とも「俺」': 'e.g. In "Title", the protagonist Song Yuhan (male) speaks casually and bluntly',
     '保存': 'Save', '戻る': 'Back', '記録の引っ越し・バックアップ': 'Move / back up your data', '訳の記録（ほかの端末へ移すとき。APIキーは含まれません）': 'Translation records (to move to another device; API keys are not included)',
     '記録を書き出す': 'Export records', '記録を読み込む': 'Import records',
@@ -514,6 +519,15 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
       names: '人名はカタカナ表記。店名・施設名・組織名・スキル名・アイテム名など意味のある固有名詞は、音をそのままカタカナにせず、意味が伝わる日本語にする（例：The Rusty Anchor=錆びた錨亭）。' },
   };
   const LANG_OPT = { auto: '自動', ko: '韓国語', zh: '中国語', en: '英語' };
+  // 中国語の人名の書き方（設定で選ぶ）
+  const ZH_NAMES = {
+    kanji: '人名・地名は原文の漢字を日本の字体（新字体）に直して使う（例：林动→林動）。カタカナにしない。簡体字・繁体字のまま残さない。門派・組織・功法・スキル・アイテムなどの固有名詞は漢字を活かしつつ、日本の読者に意味が伝わる表記にする。',
+    kanji1: '人名・地名は原文の漢字を日本の字体（新字体）に直して使う。その話で初めて出たときだけ、漢字のすぐ後に（ ）でカタカナの読みを付ける（例：林動（リン・ドン））。2回目からは漢字だけ。簡体字・繁体字のまま残さない。門派・組織・功法・スキル・アイテムなどの固有名詞は漢字を活かしつつ、日本の読者に意味が伝わる表記にする。',
+    kana: '人名・地名は中国語の読みのカタカナにする（例：林动→リン・ドン）。姓と名の間は「・」。門派・組織・功法・スキル・アイテムなどの固有名詞は、音をそのままカタカナにせず、漢字を活かして日本の読者に意味が伝わる表記にする。',
+  };
+  const ZH_NAMES_MEMO = { kanji: '人名の訳語は日本の字体の漢字で書く（カタカナにしない）。', kanji1: '人名の訳語は日本の字体の漢字で書く（カタカナにしない。読みは書かない）。', kana: '人名の訳語は中国語の読みのカタカナで書く。' };
+  // 日本語に訳すときの名前の決まり（中国語は設定の書き方）
+  const namesJa = (l) => (curLang() === 'zh' ? (ZH_NAMES[cfg().zhNames] || ZH_NAMES.kanji) : l.names);
   // 自動のときは本文の文字から判定（ページが変わるか数秒たつと判定し直す）
   // small=true：本文の場所が分かっている（イカ墨ノベルなど）ので、短い文でも判定する
   // 文字のまとまり（テキストノード）ごとに数えて足す：日本語のメニューやボタンが混ざっていても引きずられない
@@ -640,7 +654,7 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   // 作品メモの更新に使う安いモデル（空欄なら翻訳と同じモデル）
   const SHEET_MODELS = { claude: 'claude-haiku-4-5-20251001', gemini: '', openai: '', plamo: '', solar: '' };
   const DEF = {
-    mode: 'inplace', style: 'read', think: '', provider: 'gemini', key: '', model: '', baseUrl: 'https://api.deepseek.com', chunk: 4000, instructions: '', fallback: '', parallel: 2, adult: true, autoSheet: true, quickStart: true,
+    mode: 'inplace', style: 'read', think: '', provider: 'gemini', key: '', model: '', baseUrl: 'https://api.deepseek.com', chunk: 4000, instructions: '', instructionsZh: '', zhNames: 'kanji', fallback: '', parallel: 2, adult: true, autoSheet: true, quickStart: true,
     glossary: '', bili: false,
   };
   // APIキー・モデル・予備モデルはエンジンごとに別々に保存（切り替えても入れ直さなくていい）
@@ -694,7 +708,7 @@ Rules:
 - 会話文は人物の性格・関係性に合った口語にする。
 ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモではなく、セリフごとに原文の文末で決める。-습니다／-ㅂ니다／-습니까・-요・-죠／-지요・-네요・-군요・-거든요・-ㄹ게요・-세요・-ㄹ까요・-는데요・-잖아요で終わるセリフは丁寧語（です・ます）、-아／-어・-야・-지・-냐・-니・-자・-거든・-잖아で終わるセリフはタメ口にする。해요体（요で終わる）は柔らかめの「です・ます」（〜ですよ、〜ますね）にして、「〜だよ」「〜じゃん」にしない。同じ人物でも、相手や場面で切り替わるのは原文どおりにする。\n' : ''}- 与えられた文脈（話全体の原文、直前の訳文）を踏まえ、呼称・一人称・口調・代名詞を一貫させる。
 - 用語集・作品メモがある場合、その訳語に必ず従う。
-- ${l.names}
+- ${namesJa(l)}
 - 出力は訳文のみ。前置き、注釈、見出しは一切付けない。
 - 文字化け（漢字・記号・ハングル・英字などがでたらめに混ざった、読めない文字の羅列）は訳さず、原文の文字を一字も変えずにそのまま出す。
 - 機械音声・呪文のような崩れた文や繰り返し、文字の間の空白などの演出は、${l.name}のまま残さず、同じ雰囲気の日本語で再現する。
@@ -1692,6 +1706,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       + `人物は1行に「原語=訳語｜性別｜一人称｜話し方・呼び方・関係」、用語は「原語=訳語｜用語｜短い説明」。\n`
       + `「地の文=」で始まる行があれば、そのままいちばん上に残す（書き換えない・消さない）。\n`
       + `すでにメモにある人物の一人称（3つめの欄）は、書き換えない。\n`
+      + (curLang() === 'zh' ? (ZH_NAMES_MEMO[c.zhNames] || ZH_NAMES_MEMO.kanji) + `今のメモの人名の訳語がこの書き方と違えば、この書き方に直す。\n` : '')
       + (curLang() === 'ko' ? `一人称は原文の言葉ごとに書く（例：나=俺／저=僕）。1つの言葉には訳を1つだけ書く（「나=俺、僕」のように2つ並べない。いちばんよく使う方を1つ選ぶ）。原文で나と저（우리と저희）を使い分ける人物は両方書き、片方しか使わない人物はその1つだけ書く。\n` : '')
       + `話し方は「タメ口」「敬語」と決めつけず、相手ごとに書く（例：ユハンには敬語、弟にはタメ口）。誰に対しても同じときだけ1語でよい。\n`
       + `1人1行・120字くらいまで。話し方は相手（またはグループ）ごとに「敬語／丁寧語／タメ口」とその種類（落ち着いた・親しげな・乱暴な など）、呼び方（二人称・呼び名）を書く。その人らしい語尾は1〜2個だけ書き（例：〜ないのか？、〜でしょ）、たくさん並べない。使わない言い方がはっきりしていれば書く（例：荒い言葉（〜ねえ）は使わない）。肩書き・異名は1〜2個まで。長すぎる既存の項目は、訳名・一人称・呼び方を変えずに短くまとめ直す。\n`
@@ -1708,7 +1723,8 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   // ctx：その話の中で毎回同じ部分（キャッシュされる）／msg：塊ごとに変わる部分
   function buildUser(c, whole, ref, refLabel, body, wholeLabel) {
     let user = `【ページタイトル】${pageTitle()}\n\n`;
-    if (c.instructions.trim()) user += `【追加の指示（必ず従う。作品名の指定がある行は、ページタイトルが一致する作品にだけ適用）】\n${c.instructions.trim()}\n\n`;
+    const ins = (curLang() === 'zh' ? (c.instructionsZh || '') : (c.instructions || '')).trim(); // 中国語のサイトは中国語用の指示
+    if (ins) user += `【追加の指示（必ず従う。作品名の指定がある行は、ページタイトルが一致する作品にだけ適用）】\n${ins}\n\n`;
     const sn = styleOf(c).note;
     if (sn) user += `【訳し方（必ず従う）】\n${sn}\n\n`;
     if (c.glossary.trim()) user += `【用語集（原語=訳語）】\n${c.glossary.trim()}\n\n`;
@@ -4405,7 +4421,9 @@ ${body}</main></body></html>`;
           <label class="check"><input type="checkbox" name="autoSheet"> 作品メモを自動で作る（人物・一人称・口調を話をまたいで統一）</label>
           <label>作品メモの更新に使うモデル（空欄で既定。ClaudeはHaikuで安く） <input name="sheetModel"></label>
           <label><span class="sheet-title">この作品のメモ</span>（自動更新・手で直してもOK。作品のページで開いたときに表示） <textarea name="sheet"></textarea></label>
-          <label>追加の指示（1行に1つ。作品ごとに書き分けてOK） <textarea name="instructions" placeholder="例：『作品名』主人公ソン・ユハン（男）の一人称は地の文・台詞とも「俺」"></textarea></label>
+          <label>追加の指示・韓国語のサイト用（1行に1つ。作品ごとに書き分けてOK） <textarea name="instructions" placeholder="例：『作品名』主人公ソン・ユハン（男）の一人称は地の文・台詞とも「俺」"></textarea></label>
+          <label>追加の指示・中国語のサイト用（起点・晋江など） <textarea name="instructionsZh" placeholder="例：『作品名』主人公（男）の一人称は「俺」"></textarea></label>
+          <label>中国語の人名の書き方 <select name="zhNames"><option value="kanji">漢字のまま（林動）</option><option value="kanji1">漢字＋最初だけ読み（林動（リン・ドン））</option><option value="kana">カタカナ（リン・ドン）</option></select></label>
           <label>訳し方（新しく訳す話から） <select name="style"><option value="read">読みやすさ寄り（今まで通り）</option><option value="bal">バランス（付け足しを控える）</option><option value="faith">忠実寄り（原文の言い回しどおり）</option></select></label>
           <label>考える量（Geminiのみ。多いほど遅く高くなる） <select name="think"><option value="">最小（4系は低）</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="xhigh">特高（使えないモデルは高）</option></select></label>
           <div class="row"><button data-a="save" class="primary">保存</button><button data-a="cancel">戻る</button></div>
@@ -4513,6 +4531,7 @@ ${body}</main></body></html>`;
       curProv = c.provider;
       f('lang').value = c.lang || 'auto';
       for (const k of ['mode', 'provider', 'key', 'model', 'fallback', 'baseUrl', 'chunk', 'parallel', 'glossary', 'instructions']) f(k).value = c[k];
+      f('instructionsZh').value = c.instructionsZh || ''; f('zhNames').value = ZH_NAMES[c.zhNames] ? c.zhNames : 'kanji';
       f('model').placeholder = MODELS[c.provider];
       f('fallback').placeholder = FALLBACKS[c.provider] || trUI('なし');
       f('adult').checked = !!c.adult;
@@ -4745,7 +4764,7 @@ ${body}</main></body></html>`;
           keys: draft.keys, models: draft.models, fallbacks: draft.fallbacks, sheetModels: draft.sheetModels,
           baseUrl: f('baseUrl').value.trim(), plamoUrl: f('plamoUrl').value.trim(), chunk: Math.max(1000, +f('chunk').value || DEF.chunk),
           parallel: Math.min(6, Math.max(1, +f('parallel').value || DEF.parallel)),
-          glossary: f('glossary').value, instructions: f('instructions').value, style: STYLES[f('style').value] ? f('style').value : 'read', think: THINK_LEVELS.includes(f('think').value) ? f('think').value : '', adult: f('adult').checked, imgChar: f('imgChar').value.trim(), jaFont: f('jaFont').checked, bili: f('bili').checked, illust: f('illust').checked, autoMode: f('autoMode').checked, outLang: f('outLang').value, autoSheet: f('autoSheet').checked, quickStart: f('quickStart').checked,
+          glossary: f('glossary').value, instructions: f('instructions').value, instructionsZh: f('instructionsZh').value, zhNames: ZH_NAMES[f('zhNames').value] ? f('zhNames').value : 'kanji', style: STYLES[f('style').value] ? f('style').value : 'read', think: THINK_LEVELS.includes(f('think').value) ? f('think').value : '', adult: f('adult').checked, imgChar: f('imgChar').value.trim(), jaFont: f('jaFont').checked, bili: f('bili').checked, illust: f('illust').checked, autoMode: f('autoMode').checked, outLang: f('outLang').value, autoSheet: f('autoSheet').checked, quickStart: f('quickStart').checked,
         });
         resetLang();
         if (illustOn() && !wtApi && window.top === window.self) { startWT(false); setTimeout(check, 0); } else if (wtApi) wtApi.setOn();
