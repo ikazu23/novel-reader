@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.50
+// @version      10.6.51
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -777,19 +777,19 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       // ①私用領域の文字（専用フォントでだけ字になる記号）
       const pua = (src.match(/[\uE000-\uF8FF]|[\uDB80-\uDBFF][\uDC00-\uDFFF]/g) || []).length;
       if (pua >= 3) return '専用フォントの記号の字';
-      // ②飾り（::before / ::after）で本文の字を足している・並べ替えている
-      let pse = 0, ord = 0;
+      // ②飾り（::before / ::after）で本文の字を足している
+      // （並べ替えは見た目の作りだけでは決めない：起点のふつうの章でも並べ替えの作りが使われていて、まちがえて止めていた。
+      //   本当に字が並べ替えられていれば、③の「よく使う2字の言葉」がなくなるのでそちらで見つかる）
+      let pse = 0;
       for (const el of els.slice(0, 80)) {
         for (const n of [el, ...el.querySelectorAll('*')].slice(0, 60)) {
           for (const ps of ['::before', '::after']) {
             const c = getComputedStyle(n, ps).content;
             if (c && c !== 'none' && c !== 'normal' && /[\u4E00-\u9FFF]/.test(c)) pse++;
           }
-          if (n !== el) { const cs = getComputedStyle(n); if ((cs.order && cs.order !== '0') || (cs.position === 'absolute' && /[\u4E00-\u9FFF]/.test(n.textContent || ''))) ord++; }
         }
       }
       if (pse >= 3) return '飾りで足された字';
-      if (ord >= 5) return '並べ替えられた字';
       // ③字の並びが中国語の文章になっていない（よく使う字・よく使う2字の言葉の割合）
       const han = (src.match(/[\u4E00-\u9FFF]/g) || []);
       if (han.length >= 150) {
