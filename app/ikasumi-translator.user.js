@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.53
+// @version      10.6.54
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -640,12 +640,12 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
       if (qdOn()) {
         const hit = e => e && /^H[1-6]$|title|chapter/i.test(e.tagName + ' ' + (e.className || '')) && CH.test(e.textContent || '') && (e.textContent || '').trim().length < 80;
         const inner = qdCur.querySelector('h1,h2,h3,[class*=title]');
-        if (inner && CH.test(inner.textContent || '') && inner.textContent.trim().length < 80) return qdClean(inner.textContent);
+        if (inner && CH.test(inner.textContent || '') && inner.textContent.trim().length < 80) return qdClean(scrText(inner));
         for (let e = qdCur, up = 0; e && up < 3; e = e.parentElement, up++) {
           for (let p = e.previousElementSibling, n = 0; p && n < 6; p = p.previousElementSibling, n++) {
-            if (hit(p)) return qdClean(p.textContent);
+            if (hit(p)) return qdClean(scrText(p)); // 見出しのうしろのコメント数（999 など）は入れない
             const h = p.querySelector && [...p.querySelectorAll('h1,h2,h3,[class*=title]')].reverse().find(x => CH.test(x.textContent || '') && x.textContent.trim().length < 80);
-            if (h) return qdClean(h.textContent);
+            if (h) return qdClean(scrText(h));
           }
         }
       }
@@ -2184,7 +2184,9 @@ ${bodyHtml}
       gaps.push(a.height > 0 && b.height > 0 && b.top >= a.bottom - 2 ? b.top - a.bottom : null);
     }
     const valid = gaps.filter(g => g != null).sort((x, y) => x - y);
-    const useRects = valid.length >= Math.max(1, gaps.length * 0.6);
+    // 起点：段落ごとに大きく空けて見せるサイト。段落コメントの吹き出し（訳さない）の分の空きは空行にしない
+    const qdSpaced = isQidian();
+    const useRects = !qdSpaced && valid.length >= Math.max(1, gaps.length * 0.6);
     let g0 = 0, pitch = 1;
     if (useRects) {
       g0 = valid[Math.floor(valid.length / 4)]; // ふつうの段落間の空き（空行のある所より小さい側を採用）
@@ -2204,7 +2206,7 @@ ${bodyHtml}
       if (x.empty) { emptyRun++; continue; }
       let blanks = 0;
       if (li > 0) {
-        blanks = emptyRun;
+        blanks = qdSpaced ? Math.max(1, emptyRun) : emptyRun;
         // 空の段落（空行）があれば、その数より少なくしない
         if (useRects && gaps[li - 1] != null) blanks = Math.max(emptyRun, Math.round((gaps[li - 1] - g0) / pitch));
       }
