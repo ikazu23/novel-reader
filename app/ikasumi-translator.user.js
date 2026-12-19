@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.49
+// @version      10.6.50
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -3722,6 +3722,98 @@ ${body}</main></body></html>`;
 
   // 「おかしい段落だけ訳し直す」：保存済みの訳の、韓国語が残った・ずれた段落だけを直す（1話に1回の自動の直しを使ったあとでも）
   let fixBadOnce = false;
+  // ---------- 崩された字を自分で直す（AIは使わない）----------
+  // 崩れていそうな段落に印をつけ、押すと直す欄が出る。直した文は章ごとに保存し、次に開いたときも使う。訳すときは直した文を送る
+  let skipScrOnce = false;
+  const scrKey = () => 'scrfix:' + pageId();
+  // 段落の文字（コメント数などの印は除く）
+  function scrText(el) {
+    const c = el.cloneNode(true);
+    for (const n of [...c.querySelectorAll('*')]) { try { if (qdBadge(n)) n.remove(); } catch { /* なし */ } }
+    return (c.textContent || '').trim();
+  }
+  function scrBad(t) {
+    if (/[\uE000-\uF8FF]/.test(t)) return true;
+    const han = t.match(/[\u4E00-\u9FFF]/g) || [];
+    return han.length >= 12 && han.filter(c => ZH_COMMON.has(c)).length / han.length < 0.4;
+  }
+  // 保存してある直しを本文に入れる
+  function scrApply(els) {
+    const m = GM_getValue(scrKey(), null);
+    if (!m) return;
+    for (const el of els) {
+      if (el.dataset.kztlFixed != null) continue;
+      const k = scrText(el);
+      if (m[k] != null) { el.textContent = m[k]; el.dataset.kztlFixed = k; el.removeAttribute('data-kztl-bad'); el.style.outline = ''; }
+    }
+  }
+  let scrEls = [];
+  function scrMark(els) {
+    scrEls = els;
+    let n = 0;
+    for (const el of els) {
+      if (el.dataset.kztlFixed == null && scrBad(scrText(el))) { el.dataset.kztlBad = '1'; el.style.outline = '2px dashed #e0457b'; el.style.outlineOffset = '3px'; n++; }
+      else if (el.dataset.kztlFixed != null) { el.style.outline = '2px solid #11b8b8'; el.style.outlineOffset = '3px'; }
+    }
+    if (!scrMark.on) {
+      scrMark.on = true;
+      document.addEventListener('click', (e) => {
+        const el = e.target && e.target.closest && e.target.closest('[data-kztl-bad], [data-kztl-fixed]');
+        if (!el || !scrEls.includes(el)) return;
+        e.preventDefault(); e.stopPropagation();
+        scrEdit(el);
+      }, true);
+    }
+    ui.toastAct(n ? `崩れていそうな段落：${n}個（赤い点線）。段落を押すと直せます` : '崩れていそうな段落は見つかりませんでした', 'このまま訳す', () => { skipScrOnce = true; translateInPlace(false); }, 12000);
+  }
+  // 直す欄
+  let scrBox = null;
+  function scrEdit(el) {
+    if (!scrBox) {
+      const h = document.createElement('div');
+      h.style.cssText = 'all:initial;position:fixed;left:0;right:0;bottom:0;z-index:2147483646;';
+      const r = h.attachShadow({ mode: 'open' });
+      r.innerHTML = `<style>
+        .b{box-sizing:border-box;margin:0 8px 8px;padding:12px;background:#fff;border-radius:14px;box-shadow:0 6px 30px rgba(0,0,0,.25);font:14px/1.5 system-ui,sans-serif;color:#2b3a3a}
+        .t{font-weight:700;margin-bottom:4px}.s{font-size:12px;color:#6b7a7a;margin-bottom:6px}
+        textarea{box-sizing:border-box;width:100%;height:30vh;font:16px/1.7 system-ui,sans-serif;padding:8px;border:1px solid #cfdede;border-radius:10px}
+        .r{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}
+        button{border:0;border-radius:999px;padding:8px 16px;font:600 14px system-ui,sans-serif}
+        .ok{background:#11b8b8;color:#fff}.no{background:#eef5f5;color:#2b3a3a}.re{background:none;color:#c4613a;margin-right:auto;padding-left:0}
+      </style><div class=b><div class=t>崩れた字を直す</div><div class=s>画面の字を見ながら、正しい字に直してください（□や見慣れない字が崩れた字です）</div>
+      <textarea spellcheck=false></textarea><div class=r><button class=re type=button>元に戻す</button><button class=no type=button>やめる</button><button class=ok type=button>保存</button></div></div>`;
+      document.documentElement.appendChild(h);
+      scrBox = { h, ta: r.querySelector('textarea'), ok: r.querySelector('.ok'), no: r.querySelector('.no'), re: r.querySelector('.re'), el: null };
+      scrBox.no.onclick = () => { scrBox.h.hidden = true; };
+      scrBox.ok.onclick = () => {
+        const el = scrBox.el, v = scrBox.ta.value.trim();
+        scrBox.h.hidden = true;
+        if (!el || !v) return;
+        const k = el.dataset.kztlFixed != null ? el.dataset.kztlFixed : scrText(el);
+        const m = GM_getValue(scrKey(), {}) || {};
+        m[k] = v; GM_setValue(scrKey(), m);
+        el.textContent = v; el.dataset.kztlFixed = k; el.removeAttribute('data-kztl-bad');
+        el.style.outline = '2px solid #11b8b8';
+        const left = scrEls.filter(x => x.isConnected && x.dataset.kztlBad).length;
+        ui.toastAct(left ? `保存しました（崩れていそうな段落：あと${left}個）` : '保存しました。崩れていそうな段落はもうありません', '訳す', () => { skipScrOnce = true; translateInPlace(false); }, 8000);
+      };
+      scrBox.re.onclick = () => {
+        const el = scrBox.el;
+        scrBox.h.hidden = true;
+        if (!el || el.dataset.kztlFixed == null) return;
+        const k = el.dataset.kztlFixed;
+        const m = GM_getValue(scrKey(), {}) || {};
+        delete m[k]; GM_setValue(scrKey(), m);
+        el.textContent = k; el.removeAttribute('data-kztl-fixed');
+        if (scrBad(k)) { el.dataset.kztlBad = '1'; el.style.outline = '2px dashed #e0457b'; } else el.style.outline = '';
+      };
+    }
+    scrBox.el = el;
+    scrBox.ta.value = el.dataset.kztlFixed != null ? el.textContent.trim() : scrText(el);
+    scrBox.re.hidden = el.dataset.kztlFixed == null;
+    scrBox.h.hidden = false;
+    setTimeout(() => { try { scrBox.ta.focus(); } catch { /* なし */ } }, 50);
+  }
   async function translateInPlace(force) {
     if (busy) { fixBadOnce = false; return; }
     if (OUT_X && curLang() === OUT_LANG) return ui.toast(OUT_ZH ? '此页面已经是中文' : 'This page is already in English');
@@ -3748,6 +3840,7 @@ ${body}</main></body></html>`;
     await prepBodies(cfg(), roots);
     // コメント・前後の話へのリンク・おすすめ作品などの段落は訳さない
     const els = roots.flatMap(r => collectParas(r).filter(el => !inNonBody(el, r) && !isUiWord(el.textContent)));
+    if (curLang() === 'zh') scrApply(els); // 自分で直した字を入れる
     copyCtx = null;
     const srcs = els.map(serialize);
     const src = srcs.map(stripTags).join('\n\n');
@@ -3792,9 +3885,10 @@ ${body}</main></body></html>`;
     const c = cfg();
     if (!c.key) { ui.open(); ui.status('APIキーを設定してください'); return ui.settings(true, 'novel'); }
     // 文字が崩されている章は送らない（中国語のときだけ調べる。AIは使わない）
-    if (curLang() === 'zh' && !force) {
+    const skipScr = skipScrOnce; skipScrOnce = false;
+    if (curLang() === 'zh' && !force && !skipScr) {
       const why = scrambled(els, src);
-      if (why) return ui.toast(`この章は文字が崩されていて訳せません（${why}）。送っていないので料金はかかっていません`, 8000);
+      if (why) return ui.toastAct(`この章は文字が崩されています（${why}）。送っていないので料金はかかっていません`, '崩れた所を見る', () => scrMark(els), 12000);
     }
 
     // 段落ごとの記録にある段落は、そのまま使う（料金なし）
