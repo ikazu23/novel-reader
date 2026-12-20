@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.57
+// @version      10.6.59
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -1021,7 +1021,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       if (sse && sse.onText && !noDirect && !/Firefox\//.test(navigator.userAgent)) {
         directStream(url, headers, body, progress).then(r => {
           if (r) finish(r.status, r.txt, r.headers); else viaGM();
-        }, e => rej(e));
+        }, e => { if (e && e.partialRaw) { try { e.partialText = sse.parse(e.partialRaw).text || ''; } catch { /* 読めなければなし */ } } rej(e); });
         return;
       }
       viaGM();
@@ -1061,7 +1061,14 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
               clearTimeout(endT);
               if (sseEnded(txt)) endT = setTimeout(() => { ended = true; try { reader.cancel(); } catch { /* 閉じられなくても */ } }, SSE_END_WAIT);
             }
-          } catch (e) { if (!ended) { clearTimeout(endT); return rej(new Error('通信エラー（' + (e && e.message) + '）')); } }
+          } catch (e) {
+            if (!ended) {
+              clearTimeout(endT);
+              const er = new Error('通信エラー（' + (e && e.message) + '）');
+              try { er.partialText = sse.parse(txt).text || ''; } catch { /* 読めなければなし */ }
+              return rej(er);
+            }
+          }
           clearTimeout(endT);
           finish(r.status, txt, r.responseHeaders);
         },
@@ -1104,7 +1111,13 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
         clearTimeout(endT);
         if (r.ok && sseEnded(txt)) endT = setTimeout(() => { ended = true; clearTimeout(timer); try { reader.cancel(); } catch { /* 閉じられなくても */ } }, SSE_END_WAIT);
       }
-    } catch (e) { if (!ended) throw new Error(timedOut ? 'タイムアウト' : '通信エラー（' + (e && e.message) + '）'); }
+    } catch (e) {
+      if (!ended) {
+        const er = new Error(timedOut ? 'タイムアウト' : '通信エラー（' + (e && e.message) + '）');
+        er.partialRaw = r.ok ? txt : ''; // 途中まで届いた訳（料金はもうかかっている）を捨てないように
+        throw er;
+      }
+    }
     finally { clearTimeout(timer); clearTimeout(endT); }
     return { status: r.status, txt, headers: hs };
   }
@@ -1383,6 +1396,8 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       let j;
       try { j = await call(); }
       catch (e) {
+        // 通信が途中で切れた（アプリを切り替えた・電波など）：届いた所までの訳を使い、残りだけ訳し直す（全部を送り直すと二重に料金がかかる）
+        if (e && e.partialText && e.partialText.trim().length > 200) { const er = new Error('CUT: ' + e.message); er.partial = e.partialText; throw er; }
         if (noCache && /^400/.test(e.message) && /cache_?control/i.test(e.message)) {
           noCache = false; cacheCtlBad.add(model);
           try { GM_setValue('cacheCtlBad', [...cacheCtlBad]); } catch { /* 覚えられなくても動く */ }
@@ -1566,6 +1581,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       for (const m of [...list]) {
         try { return await fn(m); }
         catch (e) {
+          if (e && e.partial) throw e; // 途中まで訳せている：同じものを送り直さず、届いた分を使う
           lastErr = e;
           const code = +((e.message.match(/^(\d{3})/) || [])[1] || 0);
           if (code === 404) { badModels.add(m); list = list.filter(x => x !== m); continue; }
@@ -2810,12 +2826,42 @@ ${bodyHtml}
     });
   }
 
+  // 1回目の送信で、まとめて訳せなかったときの理由（お知らせに出す）
+  let chunkFail = null;
+  // Geminiが途中で止めた・通信が切れたときの理由（日本語で）
+  const stopWhy = m => /RECITATION/.test(m) ? '途中で止められた：既存の本の文章に似ているとGeminiが判断（RECITATION）'
+    : /SAFETY|PROHIBITED|BLOCKLIST|SPII/.test(m) ? '途中で止められた：Geminiの安全フィルター（' + m.replace(/^BLOCKED:\s*/, '') + '）'
+    : /^CUT/.test(m) ? '途中で通信が切れた（' + m.replace(/^CUT:\s*/, '') + '）。届いた所までは使いました'
+    : '途中で止められた（' + m.replace(/^BLOCKED:\s*/, '') + '）';
+  const failWhy = () => chunkFail ? (chunkFail.label ? chunkFail.label : chunkFail.err ? 'エラー: ' + chunkFail.err : `返事が読み取れなかった：「${chunkFail.head.replace(/\s+/g, ' ').slice(0, 60)}」`) : '';
   // 韓国語が残った段落だけ、小さく分けて最大2回まで訳し直す
   async function fixLeftovers(c, els, srcs, tr, whole, ref, skip) {
     let err = null;
     for (let round = 1; round <= 2; round++) {
       const redo = srcs.map((_, i) => i).filter(i => !skip.has(i) && needsFix(tr[i], srcs[i]));
       if (!redo.length) break;
+      // ほとんど訳せていない（1回目の送信が失敗した）とき：「残り」の直しではなく、訳せなかった所をふつうにもう一度訳す。
+      // 小さく分けて毎回原文全体を付けると、全文を何回も送ることになり高くつくので、ふつうの大きさで、原文全体は付けずに送る
+      const big = redo.length >= 30 && redo.length >= srcs.length * 0.5;
+      if (big) {
+        const why = failWhy();
+        if (round > 1) { ui.toast(`訳せない段落が${redo.length}個残りました${why ? '（' + why + '）' : ''}。時間をおいて「その段落だけ直す」を試してください`, 10000); break; }
+        ui.toast(`1回目の送信で${redo.length}段落が訳せなかったので、もう一度送ります${why ? '（' + why + '）' : ''}`, 8000);
+        const groups = makeChunks(redo.map(i => srcs[i].length), chunkOf(c), false).map(g => g.map(j => redo[j]));
+        for (const ids of groups) {
+          const done = tr.map((t, i) => (t != null && !needsFix(t, srcs[i]) && i < ids[0] ? stripTags(t) : null)).filter(t => t != null);
+          const user = buildUser(c, '', done.slice(-8).join('\n\n'), '直前までの訳文の末尾', ids.map(i => `[[${i + 1}]] ${srcs[i]}`).join('\n\n'));
+          try {
+            const res = await withRetry(mm => llm(c, sysNum(), user, mm), modelList(c), (...a) => ui.toast(waitMsg(...a)));
+            const m = parseNum(res);
+            const got = ids.filter(i => m.has(i + 1)).length;
+            if (got < ids.length * 0.5) chunkFail = { err: '', head: String(res || '') };
+            for (const i of ids) if (m.has(i + 1)) { const t = clean(m.get(i + 1), srcs[i]); if (t && betterTr(t, tr[i], srcs[i])) tr[i] = t; }
+          } catch (e) { err = e; chunkFail = { err: e.message, head: '' }; }
+          applyTr(els, tr);
+        }
+        continue;
+      }
       const onlyKo = redo.every(i => { const w = fixWhy(tr[i], srcs[i]); return w === L().name || w === '訳なし'; });
       ui.toast(onlyKo ? `${L().name}が残った${redo.length}段落を自動で訳し直し中…${round > 1 ? '（2回目）' : ''}` : `直したい${redo.length}段落を自動で訳し直し中（${badMsg(redo.map(i => tr[i]), redo.map(i => srcs[i])).replace(/^直したい段落\d+個：/, '')}）…${round > 1 ? '（2回目）' : ''}`);
       const groups = makeChunks(redo.map(i => srcs[i].length), Math.min(chunkOf(c), 3000)).map(g => g.map(j => redo[j]));
@@ -3994,6 +4040,7 @@ ${body}</main></body></html>`;
     copyCtx = { roots, els, tr, srcs, href: pageId() };
     let finished = 0, blocked = 0, lastErr = null;
     const blockedSet = new Set();
+    chunkFail = null;
     setBusy(true);
     ui.toast(`本文${src.length}字・${els.length}段落 / 翻訳中 0 / ${chunks.length}`);
     const joinIdx = ids => ids.map(i => tr[i]).filter(t => t != null).map(stripTags).join('\n\n');
@@ -4002,7 +4049,7 @@ ${body}</main></body></html>`;
       const user = buildUser(c, whole, ref, par > 1 ? 'この話の冒頭の訳文' : '直前までの訳文の末尾',
         chunks[k].map(i => `[[${i + 1}]] ${srcs[i]}`).join('\n\n'));
       user.keepCache = chunks.length > 1; // 分けて送るときだけ共通部分をキャッシュに残す（2回目以降が95%引き）
-      let res;
+      let res, why = '';
       try {
         // 訳し終わった段落から順に、その場でページに反映する
         const onText = part => {
@@ -4024,12 +4071,15 @@ ${body}</main></body></html>`;
       } catch (e) {
         res = '';
         // 途中で止められたときは、最後まで訳せた段落だけ使う（残りはあとで小さく分けて訳し直す）
-        if (/^BLOCKED/.test(e.message) && e.partial) { const cn = cutNum(e.partial); res = [...parseNum(e.partial)].filter(([n]) => n < cn).map(([n, t]) => `[[${n}]] ${t}`).join('\n\n'); }
+        if (/^(BLOCKED|CUT)/.test(e.message) && e.partial) { const cn = cutNum(e.partial); res = [...parseNum(e.partial)].filter(([n]) => n < cn).map(([n, t]) => `[[${n}]] ${t}`).join('\n\n'); why = stopWhy(e.message); }
         else if (/^BLOCKED/.test(e.message)) { blocked += chunks[k].length; chunks[k].forEach(i => blockedSet.add(i)); }
-        else lastErr = e; // 1つの塊が失敗しても止めず、あとで訳し直す
+        else { lastErr = e; why = 'エラー: ' + e.message; } // 1つの塊が失敗しても止めず、あとで訳し直す
       }
       const m = parseNum(res);
       for (const i of chunks[k]) if (m.has(i + 1)) tr[i] = clean(m.get(i + 1), srcs[i]);
+      // 半分も読み取れなかった塊は、理由を覚えておく（お知らせに出す）
+      if (chunks[k].filter(i => m.has(i + 1)).length < chunks[k].length * 0.5 && !chunks[k].every(i => blockedSet.has(i)))
+        chunkFail = why ? { err: why.replace(/^エラー: /, ''), head: '', label: why } : { err: '', head: String(res || '') };
       finished++;
       applyTr(els, tr);
       setLast(tr.map((t, i) => toPlain(els[i], t ?? srcs[i])).join('\n\n'));
