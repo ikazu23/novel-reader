@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.56
+// @version      10.6.57
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -2770,7 +2770,8 @@ ${bodyHtml}
   // 確かめるときの地の文の一人称：「地の文=俺」があればそれ。例外つきの書き方なら確かめない。なければ、Geminiが書いた語り手のメモの一人称
   const narrPron = () => { const i = narrInfo(); if (i.strict) return i.pron; if (i.line) return ''; return narratorPron(); };
   const NARR_SRC = /(^|[^가-힣])(나는|나도|나를|나의|나만|나와|나에게|나한테|내가|내게|내\s)/;
-  const QUOTE_START = /^\s*[“"「『‘'—–]/;
+  // 台詞・メッセージで始まる文は地の文ではない（【】［］〈〉《》〔〕などの、人外・システムの台詞も）
+  const QUOTE_START = /^\s*[“"「『‘'—–【［\[〈《〔<＜(（]/;
   // 地の文で原文が「나는／내가…」なのに、訳が「私」で決めた一人称がない
   const pronounOff = (t, src) => {
     const n = narrPron();
