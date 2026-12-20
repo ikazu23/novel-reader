@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.54
+// @version      10.6.56
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -2787,6 +2787,27 @@ ${bodyHtml}
   const betterTr = (t, old, src) => old == null || leftIn(t, src) < leftIn(old, src) || (leftIn(t, src) <= leftIn(old, src) && ((oddLen(old, src) && !oddLen(t, src)) || (strayKo(old, src) && !strayKo(t, src) && !oddLen(t, src)) || (pronounOff(old, src) && !pronounOff(t, src) && !oddLen(t, src))));
   // 韓国語が残っている（または訳が抜けた・ずれた・1文字漏れた）段落か
   const needsFix = (t, src) => t == null || leftIn(t, src) > 0 || oddLen(t, src) || strayKo(t, src) || pronounOff(t, src);
+  // 直したい理由（お知らせと印に出す）
+  const fixWhy = (t, src) => t == null ? '訳なし' : leftIn(t, src) > 0 ? L().name : strayKo(t, src) ? '1文字漏れ' : oddLen(t, src) ? '長さ' : pronounOff(t, src) ? '一人称' : '';
+  // 「◯段落は韓国語のまま」：理由がみんな韓国語・訳なしならそのまま。ほかの理由があれば中身を書く（例：直したい段落9個：一人称7・長さ2）
+  function badMsg(tr, srcs) {
+    const cnt = {};
+    let n = 0;
+    tr.forEach((t, i) => { const w = fixWhy(t, srcs[i]); if (w) { n++; cnt[w] = (cnt[w] || 0) + 1; } });
+    const other = Object.keys(cnt).filter(k => k !== L().name && k !== '訳なし');
+    if (!other.length) return `${n}段落は${L().name}のまま`;
+    return `直したい段落${n}個：` + Object.entries(cnt).map(([k, v]) => `${k === '訳なし' ? '訳なし' : k === L().name ? k + 'のまま' : k}${v}`).join('・');
+  }
+  // 直したい段落に印（オレンジの点線）。押すと理由が出る
+  function markBad(els, tr, srcs) {
+    for (const e of document.querySelectorAll('[data-kztl-why]')) { e.removeAttribute('data-kztl-why'); e.style.outline = ''; e.removeAttribute('title'); }
+    els.forEach((e, i) => {
+      const w = fixWhy(tr[i], srcs[i]);
+      if (!w || !e.isConnected) return;
+      e.dataset.kztlWhy = w; e.title = '直したい理由：' + (w === '長さ' ? '訳の長さが原文と合わない（抜け・ずれかも）' : w === '一人称' ? '地の文の一人称がメモと違う' : w === '1文字漏れ' ? '韓国語が1文字まじっている' : w === '訳なし' ? '訳がない' : L().name + 'が残っている');
+      e.style.outline = '2px dotted #e8913a'; e.style.outlineOffset = '2px';
+    });
+  }
 
   // 韓国語が残った段落だけ、小さく分けて最大2回まで訳し直す
   async function fixLeftovers(c, els, srcs, tr, whole, ref, skip) {
@@ -2794,7 +2815,8 @@ ${bodyHtml}
     for (let round = 1; round <= 2; round++) {
       const redo = srcs.map((_, i) => i).filter(i => !skip.has(i) && needsFix(tr[i], srcs[i]));
       if (!redo.length) break;
-      ui.toast(`${L().name}が残った${redo.length}段落を自動で訳し直し中…${round > 1 ? '（2回目）' : ''}`);
+      const onlyKo = redo.every(i => { const w = fixWhy(tr[i], srcs[i]); return w === L().name || w === '訳なし'; });
+      ui.toast(onlyKo ? `${L().name}が残った${redo.length}段落を自動で訳し直し中…${round > 1 ? '（2回目）' : ''}` : `直したい${redo.length}段落を自動で訳し直し中（${badMsg(redo.map(i => tr[i]), redo.map(i => srcs[i])).replace(/^直したい段落\d+個：/, '')}）…${round > 1 ? '（2回目）' : ''}`);
       const groups = makeChunks(redo.map(i => srcs[i].length), Math.min(chunkOf(c), 3000)).map(g => g.map(j => redo[j]));
       await pool(Math.max(1, +c.parallel || 1), groups.length, async g => {
         const ids = groups[g];
@@ -3916,8 +3938,9 @@ ${body}</main></body></html>`;
       const bad = cached.filter((t, i) => needsFix(t, srcs[i])).length;
       // 自動修正は1話につき1回だけ（わざと韓国語の演出などで毎回料金がかかるのを防ぐ）
       // 自動の直しを使ったあと：お知らせのボタンで、その段落だけ直せる（イカ墨ノベルの中など、メニューが出せない画面でも）
+      if (bad) markBad(els, cached, srcs);
       if (bad && c0.key && GM_getValue(key + ':fx') && !fixNow)
-        return ui.toastAct(`保存済みの${provName()}版の訳を表示中（${bad}段落は${L().name}のまま）`, 'その段落だけ直す', () => { fixBadOnce = true; translateInPlace(false); });
+        return ui.toastAct(`保存済みの${provName()}版の訳を表示中（${badMsg(cached, srcs)}）`, 'その段落だけ直す', () => { fixBadOnce = true; translateInPlace(false); });
       if (!bad || !c0.key || (GM_getValue(key + ':fx') && !fixNow)) return ui.toast(bad ? `保存済みの${provName()}版の訳を表示中（${bad}段落は${L().name}のまま。メニューの「おかしい段落だけ訳し直す」で、その段落だけ直せます）` : fixNow ? '直す段落はありませんでした' : `保存済みの${provName()}版の訳を表示中`, bad ? 5000 : 2500);
       GM_setValue(key + ':fx', 1);
       // 保存済みの訳に韓国語が残っていたら、その段落だけ自動で直す
@@ -3927,7 +3950,8 @@ ${body}</main></body></html>`;
         copyCtx.tr = tr0;
         const fx = await fixLeftovers(c0, els, srcs, tr0, src.length <= 30000 ? src : '', tr0.slice(0, 10).filter(Boolean).map(stripTags).join('\n\n'), new Set());
         GM_setValue(key, tr0);
-        if (fx.left) ui.toastAct(`保存済みの訳を表示中（${fx.left}段落は${L().name}のまま${fx.err ? '／エラー: ' + fx.err.message : ''}）`, 'その段落だけ直す', () => { fixBadOnce = true; translateInPlace(false); });
+        markBad(els, tr0, srcs);
+        if (fx.left) ui.toastAct(`保存済みの訳を表示中（${badMsg(tr0, srcs)}${fx.err ? '／エラー: ' + fx.err.message : ''}）`, 'その段落だけ直す', () => { fixBadOnce = true; translateInPlace(false); });
         else ui.toast(`保存済みの訳の${L().name}部分を直しました`, 5000);
       } catch (e) {
         ui.toast('エラー: ' + e.message);
@@ -4026,7 +4050,8 @@ ${body}</main></body></html>`;
       updateSheet(c, src, tr.filter(t => t != null).map(stripTags).join('\n\n'));
       const msgs = [];
       if (blockedSet.size) msgs.push(`${blockedSet.size}段落はブロックされ原文のまま`);
-      if (left) msgs.push(`${left}段落は${L().name}のまま`);
+      markBad(els, tr, srcs);
+      if (left) msgs.push(badMsg(tr, srcs));
       if (left && lastErr) msgs.push('エラー: ' + lastErr.message);
       if (left) ui.toastAct(`完了（${msgs.join('／')}）`, 'その段落だけ直す', () => { fixBadOnce = true; translateInPlace(false); });
       else ui.toast(msgs.length ? `完了（${msgs.join('／')}）` : `完了（${els.length}段落）`, msgs.length ? 6000 : 3000);
@@ -5209,7 +5234,8 @@ ${body}</main></body></html>`;
       for (const v of best.values()) {
         const s0 = sent[v.page];
         const h = hashStr(JSON.stringify(v.data)); // 中身・見た目（囲みなど）が変わったら送り直す
-        const sig = sigOf(v.data);
+        // 起点の話は、空行と題名も見比べる（空行・題名だけ直した版も送り直す）。ほかのサイトは今まで通り（全部の話を送り直さないように）
+        const sig = /^qidian:/.test(v.wk || '') ? hashStr(sigOf(v.data) + '|' + (v.title || '') + '|' + ((v.data && v.data.paras) || []).map(x => (x && x.blank ? 'b' : 'p')).join('')) : sigOf(v.data);
         const sentBefore = () => s0 && (s0.h ? s0.h === h : (s0.n || 0) >= (v.n || 0) && s0.hv);
         if (force && force.has(v)) { /* 送り直す作品・話：下で必ず送る */ }
         else if (have && !skipWk.has(v.wk)) {
