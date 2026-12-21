@@ -2958,6 +2958,9 @@ body.theme-dark #viewport .kzm-layer{opacity:.62}
 #kzm-list .kzl-lost{margin-top:4px;font-size:11px;color:#c54040}
 #kzm-list .kzl-memo-btn{position:absolute;right:6px;top:6px;width:30px;height:30px;display:flex;align-items:center;justify-content:center;opacity:.5}
 #kzm-list .kzl-empty{text-align:center;opacity:.55;padding:60px 20px;line-height:2;font-size:14px}
+/* Web版：アプリ版の案内（本棚の上） */
+#kzapp-banner{display:flex;align-items:center;gap:10px;margin:10px 14px 4px;padding:12px 12px 12px 16px;border-radius:14px;background:linear-gradient(120deg,#3b4bd0,#5f8fe0);color:#fff;font-family:'Noto Sans JP',sans-serif;box-shadow:0 4px 14px rgba(59,75,208,.18);}
+#kzapp-banner .az-b-go{color:#3b4bd0;}
 /* ══════ 読み上げ音声の保存 ══════ */
 .ttsc-line{display:flex;align-items:center;justify-content:space-between;gap:10px;font-family:'Noto Sans JP',sans-serif;}
 #ttsc-size{font-size:14px;color:#444;}
@@ -18776,6 +18779,7 @@ ${side > 0 ? `<div class="quick"><button data-q="main">本編だけ（1〜${side
   if (window.__kztSyncSetup) return; window.__kztSyncSetup = true;
   const KZT_FILE = 'kz-translator.json.gz';
   const KZT_LS_LAST = LS_PREFIX + 'kzt-sync-last';
+  const KZT_LS_REMOTE = LS_PREFIX + 'kzt-remote-mt'; // 前に同期したときの、ドライブのファイルの更新時刻
   let _kztRunning = null;
 
   async function kztGzip(text){
@@ -18807,10 +18811,21 @@ ${side > 0 ? `<div class="quick"><button data-q="main">本編だけ（1〜${side
     const last = +(localStorage.getItem(KZT_LS_LAST) || 0);
     if (!force && Date.now() - last < 3 * 60 * 1000) return null;   // 自動のときは3分に1回まで
     _kztRunning = (async () => {
-      let file = null;
+      let file = null, found = false;
+      // 自動のとき：この端末で変わったものがなく、ドライブのファイルも前の同期から変わっていなければ、何もしない
+      // （アプリに戻るたびに全部を読み直して比べると、数秒止まるので）。調べられないイカ墨翻訳（古い版）のときは前と同じ
+      if (!force && typeof window.__kzTrSyncDirty === 'function') {
+        file = await kztFind(); found = true;
+        const seen = localStorage.getItem(KZT_LS_REMOTE) || '';
+        const mt = (file && file.modifiedTime) || '';
+        if (seen && mt === seen && !window.__kzTrSyncDirty()) {
+          try { localStorage.setItem(KZT_LS_LAST, String(Date.now())); } catch (_) {}
+          return { skipped: true };
+        }
+      }
       const io = {
         read: async () => {
-          file = await kztFind();
+          if (!found) { file = await kztFind(); found = true; }
           if (!file) return null;
           const res = await gdriveFetch('https://www.googleapis.com/drive/v3/files/' + file.id + '?alt=media');
           return await kztGunzip(await res.arrayBuffer());
@@ -18826,14 +18841,16 @@ ${side > 0 ? `<div class="quick"><button data-q="main">本編だけ（1〜${side
             '\r\n--' + boundary + '--',
           ]);
           const res = await gdriveFetch(file
-            ? 'https://www.googleapis.com/upload/drive/v3/files/' + file.id + '?uploadType=multipart&fields=id'
-            : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
+            ? 'https://www.googleapis.com/upload/drive/v3/files/' + file.id + '?uploadType=multipart&fields=id,modifiedTime'
+            : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime',
             { method: file ? 'PATCH' : 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + boundary }, body });
-          if (!file) { try { file = await res.json(); } catch (_) {} }
+          try { const j = await res.json(); file = Object.assign({}, file || {}, j || {}); } catch (_) { if (file) file.modifiedTime = ''; }
         },
       };
       const r = await window.__kzTrSync(io);
       try { localStorage.setItem(KZT_LS_LAST, String(Date.now())); } catch (_) {}
+      // 次に「変わったか」を見るために、いまのドライブのファイルの更新時刻を覚える（わからなければ、次も同期する）
+      try { if (r && !r.busy) localStorage.setItem(KZT_LS_REMOTE, (file && file.modifiedTime) || ''); } catch (_) {}
       return r;
     })();
     try { return await _kztRunning; }
@@ -18859,6 +18876,38 @@ ${side > 0 ? `<div class="quick"><button data-q="main">本編だけ（1〜${side
   document.addEventListener('visibilitychange', () => { kzTrSyncNow(false); });
   window.addEventListener('focus', () => { setTimeout(() => kzTrSyncNow(false), 2500); });
 })();
+
+/* ══════ Web版：アプリ版（Android・iPhone・Windows）の案内 ══════ */
+// Web版（ブラウザ・Tampermonkey）で使っている人にだけ、本棚の上に出す。アプリの中では出さない。×で消したら出さない
+const KZAPP_BANNER_LS = LS_PREFIX + 'kzapp-banner-off';
+const KZAPP_RELEASE_URL = 'https://github.com/ikazu23/novel-reader/releases/latest';
+function kzappInApp(){
+  try{ if(typeof uxIsNative === 'function' && uxIsNative()) return true; }catch(_){}
+  return !!(window.kzPc || window.kzNative || window.kzApp);
+}
+function kzappDecorateLibrary(){
+  try{
+    const grid = document.getElementById('library-grid');
+    if(!grid) return;
+    let off = false; try{ off = localStorage.getItem(KZAPP_BANNER_LS) === '1'; }catch(_){}
+    const old = document.getElementById('kzapp-banner');
+    if(off || kzappInApp()){ if(old) old.remove(); return; }
+    if(old) return;
+    const b = document.createElement('div');
+    b.id = 'kzapp-banner';
+    b.innerHTML = `<div class="az-b-txt"><b>アプリ版ができたよ</b><span>翻訳入り・開くだけで最新版に（Android・iPhone・PC）</span></div>
+      <button class="az-b-go" onclick="kzappOpenRelease()">見てみる</button><button class="az-b-x" onclick="kzappBannerOff()" aria-label="閉じる">×</button>`;
+    const az = document.getElementById('az-banner');
+    grid.parentNode.insertBefore(b, az || grid);
+  }catch(e){ console.warn('app banner', e); }
+}
+function kzappOpenRelease(){ try{ window.open(KZAPP_RELEASE_URL, '_blank', 'noopener'); }catch(_){ location.href = KZAPP_RELEASE_URL; } }
+function kzappBannerOff(){ try{ localStorage.setItem(KZAPP_BANNER_LS, '1'); }catch(_){} const b = document.getElementById('kzapp-banner'); if(b) b.remove(); }
+if(typeof renderLibrary === 'function'){
+  const _kzappOrigRender = renderLibrary;
+  renderLibrary = function(){ const r = _kzappOrigRender.apply(this, arguments); kzappDecorateLibrary(); return r; };
+}
+setTimeout(kzappDecorateLibrary, 1500);   // アプリの仕組み（kzPc など）が入るのを少し待ってから、もう一度確かめる
 
 function setupDoubleTap(){
   let lastTap=0;

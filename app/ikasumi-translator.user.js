@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.63
+// @version      10.6.64
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -47,6 +47,7 @@
 // ==/UserScript==
 
 const KZ_SET = GM_setValue;
+const KZ_DEL = GM_deleteValue;
 const KZ_MENU = typeof GM_registerMenuCommand === 'function' ? GM_registerMenuCommand : () => {};
 const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
 (function () {
@@ -494,8 +495,17 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   });
   // 訳の記録が変わったら、クラウドへの自動バックアップの印を付ける
   let backupDirty = false, backupTimer = 0;
+  // ドライブ同期の「変わった印」：同期するデータ（訳・メモ・設定など）が変わったときだけ付ける。
+  // アプリに戻るたびに全部を読み直して比べると重いので、印がなければ（向こうも変わっていなければ）同期しない
+  const SYNC_MARK_RE = /^(cfg$|cache2?:|live:|para:|sheet:|gloss:|tail:|ilmark:|ezc_(c|p|w|a|h|e|t):)/;
+  const markSync = k => {
+    if (!SYNC_MARK_RE.test(String(k))) return;
+    try { KZ_SET('kzsync:dirty', Date.now()); } catch { /* 印を付けられなくても、同期は前と同じように動く */ }
+  };
+  const GM_deleteValue = (k) => { KZ_DEL(k); markSync(k); };
   const GM_setValue = (k, v) => {
     KZ_SET(k, v);
+    markSync(k);
     if (/^(cache2?:|live:|para:|sheet:|gloss:|tail:|ep:)/.test(k)) { backupDirty = true; scheduleBackup(); }
     // ノベルへ渡すものの「変わった印」（ノベルを開くたびに全部を読み直さないように、変わった分だけ調べる）
     if (k.startsWith('ep:') || k.startsWith('live:')) {
@@ -1743,7 +1753,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     const k = base + '@' + prov() + (OUT_X ? '#' + OUT_LANG : '');
     if (!legacyDone.has(k)) {
       legacyDone.add(k);
-      if (GM_getValue(k, null) == null) { const old = GM_getValue(base, null); if (old != null) KZ_SET(k, old); }
+      if (GM_getValue(k, null) == null) { const old = GM_getValue(base, null); if (old != null) GM_setValue(k, old); }
     }
     return k;
   }
@@ -4342,6 +4352,9 @@ ${body}</main></body></html>`;
   async function kzTrSync(io) {
     if (syncBusy) return { busy: true };
     syncBusy = true;
+    const mark0 = GM_getValue('kzsync:dirty', 0); // 同期を始めたときの印（同期中に変わったら、印は残す）
+    let yT = performance.now();
+    const breathe = async () => { if (performance.now() - yT > 30) { await new Promise(r => setTimeout(r, 0)); yT = performance.now(); } }; // 画面を止めないように休む
     try {
       let R = null;
       const raw = await io.read();
@@ -4356,12 +4369,14 @@ ${body}</main></body></html>`;
         const v = GM_getValue(k, null);
         if (v == null) continue;
         L[k] = v; Lh[k] = syncHash(v);
+        await breathe();
       }
       L.cfg = cfgForSync(); Lh.cfg = syncHash(L.cfg);
       const out = {}, outH = {};
       let pulled = 0;
       for (const k of new Set([...Object.keys(L), ...Object.keys(Rd), ...Object.keys(S)])) {
         if (k !== 'cfg' && !SYNC_RE.test(k)) continue;
+        await breathe();
         const inL = k in L, inR = k in Rd, s = S[k];
         const lCh = inL ? Lh[k] !== s : s !== undefined;        // こっちで変えた（または消した）
         const rCh = !R ? false : inR ? Rh[k] !== s : s !== undefined;   // 向こうで変えた（または消した）
@@ -4393,6 +4408,8 @@ ${body}</main></body></html>`;
       const same = !!R && ks.length === Object.keys(Rh).length && ks.every(k => Rh[k] === outH[k]);
       if (!same) await io.write(JSON.stringify({ kzsync: 1, at: Date.now(), h: outH, data: out }));
       KZ_SET('kzsync:h', outH);
+      // 同期の間に変わったものがなければ、印を消す（同期で取り込んだ分は KZ_SET なので印は付かない）
+      try { if (GM_getValue('kzsync:dirty', 0) === mark0) KZ_DEL('kzsync:dirty'); } catch { /* 次も同期するだけ */ }
       if (pulled) liveData = null;
       return { pulled, pushed: !same, keys: ks.length };
     } finally {
@@ -4403,6 +4420,15 @@ ${body}</main></body></html>`;
   try {
     if (typeof GM_info !== 'undefined' && GM_info && GM_info.scriptHandler === 'IkasumiApp' && onKzNovel() && window.top === window.self)
       window.__kzTrSync = kzTrSync;
+      // この端末で、前の同期から変わったものがあるか（初めての同期なら、ある）
+      // 設定は画面から直接保存されるので印が付かないことがある：前の同期の時の設定と見比べる（小さいので軽い）
+      window.__kzTrSyncDirty = () => {
+        try {
+          if (GM_getValue('kzsync:dirty', 0)) return true;
+          const h = GM_getValue('kzsync:h', null);
+          return !h || h.cfg !== syncHash(cfgForSync());
+        } catch { return true; }
+      };
   } catch (e) { }
 
   // ---------- UI ----------
