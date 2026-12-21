@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.61
+// @version      10.6.63
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -497,6 +497,10 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   const GM_setValue = (k, v) => {
     KZ_SET(k, v);
     if (/^(cache2?:|live:|para:|sheet:|gloss:|tail:|ep:)/.test(k)) { backupDirty = true; scheduleBackup(); }
+    // ノベルへ渡すものの「変わった印」（ノベルを開くたびに全部を読み直さないように、変わった分だけ調べる）
+    if (k.startsWith('ep:') || k.startsWith('live:')) {
+      try { const dk = k.startsWith('ep:') ? 'epdirty' : 'livedirty'; const d = GM_getValue(dk, {}) || {}; if (!d[k]) { d[k] = 1; KZ_SET(dk, d); } } catch { /* 印を付けられなくても、1日1回は全部調べる */ }
+    }
   };
 
   // ---------- 原文の言語（韓国語・中国語・英語）----------
@@ -5334,9 +5338,18 @@ ${body}</main></body></html>`;
     let lastSend = 0, gotHello = false;
     // info：新しいイカ墨ノベルが教えてくれる「持っている話」{ have: {話のキー: [指紋, 残すにした版の指紋]}, skipWk: [入れない作品] }
     // これがあれば、ノベルに無い話（消した話も）と、ノベルのが古い話だけ送る。なければ前と同じく「まだ送っていない話」を送る
-    const sendAll = (info) => {
-      if (Date.now() - lastSend < 3000) return; // 合図が続けて来ても1回だけ
+    let sendBusy = false;
+    const sendAll = async (info) => {
+      if (Date.now() - lastSend < 3000 || sendBusy) return; // 合図が続けて来ても1回だけ
       lastSend = Date.now();
+      sendBusy = true;
+      try { await sendAllRun(info); } finally { sendBusy = false; lastSend = Date.now(); }
+    };
+    // 画面を止めないように、長くかかる所は少しずつ（30ミリ秒ごとに休みを入れて）進める
+    let yT = 0;
+    const breathe = async () => { if (performance.now() - yT > 30) { await new Promise(r => setTimeout(r, 0)); yT = performance.now(); } };
+    const sendAllRun = async (info) => {
+      yT = performance.now();
       const have = info && info.have && typeof info.have === 'object' ? info.have : null;
       const skipWk = new Set(info && Array.isArray(info.skipWk) ? info.skipWk : []);
       const sent = GM_getValue('novelSent', {});
@@ -5347,25 +5360,56 @@ ${body}</main></body></html>`;
       const force = fs ? { has: v => forceW.has(v.wk) || forceP.has(v.page) } : null;
       const best = new Map(); // 話ごとに1つ（エンジン別に複数あれば新しい方）
       const slimAt = new Map(); // 中身を消した（軽くした）控えの、いちばん新しい時刻
-      for (const k of GM_listValues()) {
-        if (!k.startsWith('ep:')) continue;
-        const v = GM_getValue(k, null);
-        if (v && v.slim) { const pg = k.slice(3).replace(/@[^@]*$/, ''); slimAt.set(pg, Math.max(slimAt.get(pg) || 0, v.at || 0)); continue; }
-        if (!v || !v.data || !Array.isArray(v.data.paras) || !v.wk) continue;
-        if (/ikazu23\.github\.io/.test(String(v.data.source || '') + k)) continue; // イカ墨ノベルの中で訳した話は送り返さない
-        if (mostlyUntranslated(v.data)) continue; // おすすめ一覧などを間違えて控えた話は送らない
-        const page = k.slice(3).replace(/@[^@]*$/, '');
-        const o = best.get(page);
-        if (!o || (v.at || 0) > (o.at || 0)) best.set(page, Object.assign({ page, key: k }, v));
+      // 控えの目録（話ごとの指紋など）。ノベルを開くたびに全部の控えを読み直すと重いので、変わった控えだけ読み直す。
+      // 1日1回・「送り直す」のときは、念のため全部を読み直す
+      const qd = wk => /^qidian:/.test(wk || '');
+      const entryOf = (k, v) => {
+        const pg = k.slice(3).replace(/@[^@]*$/, '');
+        if (v && v.slim) return { pg, at: v.at || 0, slim: 1 };
+        if (!v || !v.data || !Array.isArray(v.data.paras) || !v.wk) return null;
+        if (/ikazu23\.github\.io/.test(String(v.data.source || '') + k)) return null; // イカ墨ノベルの中で訳した話は送り返さない
+        if (mostlyUntranslated(v.data)) return null; // おすすめ一覧などを間違えて控えた話は送らない
+        // 起点の話は、空行と題名も見比べる（空行・題名だけ直した版も送り直す）。ほかのサイトは今まで通り
+        const sig = qd(v.wk) ? hashStr(sigOf(v.data) + '|' + (v.title || '') + '|' + v.data.paras.map(x => (x && x.blank ? 'b' : 'p')).join('')) : sigOf(v.data);
+        return { pg, at: v.at || 0, wk: v.wk, n: v.n || 0, h: hashStr(JSON.stringify(v.data)), sig };
+      };
+      let idx = GM_getValue('epidx', null);
+      const dirtyNow = GM_getValue('epdirty', {}) || {};
+      const fullScan = !idx || !idx.e || Date.now() - (idx.at || 0) > 24 * 3600 * 1000 || !!force;
+      if (fullScan) {
+        idx = { at: Date.now(), e: {} };
+        for (const k of GM_listValues()) {
+          if (!k.startsWith('ep:')) continue;
+          const en = entryOf(k, GM_getValue(k, null));
+          if (en) idx.e[k] = en;
+          await breathe();
+        }
+      } else {
+        for (const k of Object.keys(dirtyNow)) {
+          const en = entryOf(k, GM_getValue(k, null));
+          if (en) idx.e[k] = en; else delete idx.e[k];
+          await breathe();
+        }
+      }
+      if (fullScan || Object.keys(dirtyNow).length) try {
+        KZ_SET('epidx', idx);
+        // 読み直した控えの印だけ消す（読み直している間に付いた印は残す）
+        const d2 = GM_getValue('epdirty', {}) || {};
+        for (const k of Object.keys(fullScan ? d2 : dirtyNow)) delete d2[k];
+        KZ_SET('epdirty', d2);
+      } catch { /* 目録を残せなくても、送るのはいつも通り */ }
+      for (const [k, en] of Object.entries(idx.e)) {
+        if (en.slim) { slimAt.set(en.pg, Math.max(slimAt.get(en.pg) || 0, en.at || 0)); continue; }
+        const o = best.get(en.pg);
+        if (!o || (en.at || 0) > (o.at || 0)) best.set(en.pg, Object.assign({ page: en.pg, key: k }, en));
       }
       // いちばん新しい控えを軽くしてある話は送らない（古いほかのエンジンの控えで、ノベルの新しい版を上書きしない）
       for (const [pg, at] of slimAt) { const o = best.get(pg); if (o && at >= (o.at || 0)) best.delete(pg); }
       const eps = [], slim = [];
       for (const v of best.values()) {
+        await breathe();
         const s0 = sent[v.page];
-        const h = hashStr(JSON.stringify(v.data)); // 中身・見た目（囲みなど）が変わったら送り直す
-        // 起点の話は、空行と題名も見比べる（空行・題名だけ直した版も送り直す）。ほかのサイトは今まで通り（全部の話を送り直さないように）
-        const sig = /^qidian:/.test(v.wk || '') ? hashStr(sigOf(v.data) + '|' + (v.title || '') + '|' + ((v.data && v.data.paras) || []).map(x => (x && x.blank ? 'b' : 'p')).join('')) : sigOf(v.data);
+        const h = v.h, sig = v.sig; // 中身・見た目（囲みなど）が変わったら送り直す（目録の指紋）
         const sentBefore = () => s0 && (s0.h ? s0.h === h : (s0.n || 0) >= (v.n || 0) && s0.hv);
         if (force && force.has(v)) { /* 送り直す作品・話：下で必ず送る */ }
         else if (have && !skipWk.has(v.wk)) {
@@ -5378,10 +5422,14 @@ ${body}</main></body></html>`;
           else if (a && sentBefore()) continue; // 指紋ができる前に入れた話：前と同じ決め方
           // ノベルに無い話（消した話・まだ入れていない話）は送る
         } else if (sentBefore()) continue;
-        eps.push({ key: v.page, wk: v.wk, work: v.work, title: v.title, num: v.num, n: v.n || 0, h, sig, at: v.at, data: v.data, ...(forceP.has(v.page) ? { pick: 1 } : {}) });
+        // 送る話だけ、控えの中身を読む
+        const full = GM_getValue(v.key, null);
+        if (!full || !full.data || full.slim) continue;
+        eps.push({ key: v.page, wk: full.wk, work: full.work, title: full.title, num: full.num, n: full.n || 0, h, sig, at: full.at, data: full.data, ...(forceP.has(v.page) ? { pick: 1 } : {}) });
       }
       // 軽くする：話の名前・番号・文の数だけ残す（訳の表示・原文の下の訳には使っていないので、そちらはそのまま）
       for (const v of slim) {
+        await breathe();
         try {
           const cur = GM_getValue(v.key, null);
           if (!cur || cur.slim || (cur.at || 0) !== (v.at || 0)) continue; // 途中で訳し直された控えはそのまま
@@ -5419,26 +5467,31 @@ ${body}</main></body></html>`;
         const cur = (() => { try { return prov(); } catch { return ''; } })();
         // いま使っているエンジンの訳をあとに（同じ原文なら、あとの訳が使われる）
         const ordered = keys.slice().sort((a, b) => (a.endsWith('@' + cur) ? 1 : 0) - (b.endsWith('@' + cur) ? 1 : 0));
+        const liveDirty = GM_getValue('livedirty', {}) || {};
         const pairs = [], marks = [];
         const push = (s, t) => { const ps = plain(s), pt = plain(t); if (ps && pt && ps !== pt) pairs.push([ps, pt]); };
         for (const k of ordered) {
           let m = k.match(/^para:(.+?)(?:@([^@#]+))?$/);
           if (m && works.has(m[1])) {
-            const map = GM_getValue(k, null);
-            if (!map || typeof map !== 'object') continue;
             const sentK = 'trsent:' + k, dirtyK = 'trdirty:' + k, pagesK = 'trsentP:' + k;
             // 前に渡したときになかった話の原文が増えていたら、その作品の訳をもう一度全部渡す（文字で合わせるので、増えた話の分だけ入る）
             const before = new Set(GM_getValue(pagesK, []) || []);
             const now = works.get(m[1]);
             const grown = [...now].some(pg => !before.has(pg));
             const full = !GM_getValue(sentK, false) || grown;
-            const srcs = full ? Object.keys(map) : Object.keys(GM_getValue(dirtyK, {}) || {});
+            const dirty = full ? null : Object.keys(GM_getValue(dirtyK, {}) || {});
+            if (dirty && !dirty.length) continue; // 渡していない訳がない：作品の訳（大きい）は読まない
+            const map = GM_getValue(k, null);
+            if (!map || typeof map !== 'object') continue;
+            const srcs = full ? Object.keys(map) : dirty;
             srcs.forEach(src => { if (map[src] != null) push(src, map[src]); });
             marks.push(() => { GM_setValue(sentK, true); GM_deleteValue(dirtyK); GM_setValue(pagesK, [...new Set([...before, ...now])]); });
             continue;
           }
           m = k.match(/^live:(.+?)(?:@([^@#]+))?$/);
           if (m && pages.has(m[1])) {
+            // 前に渡してから変わっていない話の訳は読まない（変わったら印が付く）
+            if (GM_getValue('trsentL:' + k, '') && !liveDirty[k]) continue;
             const v = GM_getValue(k, null);
             if (!v || !v.map || typeof v.map !== 'object') continue;
             const h = hashStr(JSON.stringify(v.map)), sentK = 'trsentL:' + k;
@@ -5449,6 +5502,8 @@ ${body}</main></body></html>`;
         }
         for (let i = 0; i < pairs.length; i += 2000) post({ type: 'trpairs', v: 1, pairs: pairs.slice(i, i + 2000), last: i + 2000 >= pairs.length });
         marks.forEach(f => f());
+        // 読み直した話の訳の印を消す
+        try { const d2 = GM_getValue('livedirty', {}) || {}; let ch = false; for (const k of Object.keys(liveDirty)) if (d2[k]) { delete d2[k]; ch = true; } if (ch) KZ_SET('livedirty', d2); } catch { /* 次に読み直すだけ */ }
       } catch (_) { /* 渡せなくても、ほかはいつも通り */ }
     };
     window.addEventListener('message', e => {
