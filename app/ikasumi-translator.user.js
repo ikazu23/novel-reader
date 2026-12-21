@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.59
+// @version      10.6.61
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -496,7 +496,7 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   let backupDirty = false, backupTimer = 0;
   const GM_setValue = (k, v) => {
     KZ_SET(k, v);
-    if (/^(cache2?:|live:|para:|sheet:|tail:|ep:)/.test(k)) { backupDirty = true; scheduleBackup(); }
+    if (/^(cache2?:|live:|para:|sheet:|gloss:|tail:|ep:)/.test(k)) { backupDirty = true; scheduleBackup(); }
   };
 
   // ---------- 原文の言語（韓国語・中国語・英語）----------
@@ -1255,8 +1255,8 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       const m = String(line).match(/^\s*([^=＝｜|\n]{1,40}?)\s*[=＝]\s*([^｜|\n]{1,40})/);
       if (m && m[1].trim() && m[2].trim()) out.push([m[1].trim(), m[2].trim()]);
     };
-    String(c.glossary || '').split('\n').forEach(add);
-    try { String(getSheet() || '').split('\n').forEach(add); } catch { /* メモなし */ }
+    String(getWorkGloss() + '\n' + (c.glossary || '')).split('\n').forEach(add);
+    try { sheetPlain(getSheet()).split('\n').forEach(add); } catch { /* メモなし */ }
     return out;
   }
   const PT = k => '<|plamo:' + k + '|>';
@@ -1646,8 +1646,73 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   }
   const oldSheetKey = () => 'sheet:' + location.host + ':' + document.title.replace(/\d+/g, '#').replace(/\s+/g, ' ').trim();
   const sheetKey = () => 'sheet:' + workKey();
+  // この作品だけの用語集（作品メモと同じ作品の決め方。自動では書き換えない・消えない）
+  const glossKey = () => 'gloss:' + workKey();
+  const getWorkGloss = () => { try { return String(GM_getValue(glossKey(), '') || ''); } catch { return ''; } };
+  // 送る用語集：この作品の用語集＋全作品共通の用語集のうち、訳す文に出てくる語だけ（同じ語は作品の方を使う）
+  function glossFor(c, text) {
+    const t = String(text || '');
+    const seen = new Set(), out = [];
+    for (const line of (getWorkGloss() + '\n' + String(c.glossary || '')).split('\n')) {
+      const ln = line.trim();
+      if (!ln) continue;
+      const m = ln.match(/^([^=＝]+?)\s*[=＝]/);
+      if (!m) continue; // 「原語=訳語」の形でない行は送らない
+      const term = m[1].trim();
+      if (!term || seen.has(term)) continue;
+      if (!t.includes(term)) continue;
+      seen.add(term); out.push(ln);
+    }
+    return out.join('\n');
+  }
   // メモが上限を超えたら、行の途中ではなく行の区切りで切る（1行まるごと残すか消すか）
   const cutLines = (t, max) => { if (t.length <= max) return t; let o = ''; for (const ln of t.split('\n')) { if ((o ? o.length + 1 : 0) + ln.length > max) break; o += (o ? '\n' : '') + ln; } return o || t.slice(0, max); };
+  // ---------- メモの固定の印 ----------
+  // 行の頭に 🔒：名前（訳語）・性別・一人称（1〜3つめの欄）を固定（話し方の説明は自動で更新される）
+  // 行の頭に 📌：その行をまるごと固定。どちらの印の行も、自動の更新や長さの上限で消えない。
+  // Geminiに頼むだけでなく、更新のあとにスクリプトが前のメモと見比べて必ず元に戻す
+  const SHEET_MARK = /^\s*(📌|🔒)\s*/u;
+  const sheetMark = l => (String(l).match(SHEET_MARK) || [])[1] || '';
+  const sheetStrip = l => String(l).replace(SHEET_MARK, '');
+  const sheetKeyOf = l => sheetStrip(l).split(/[｜|]/)[0].split(/[=＝]/)[0].replace(/\s+/g, ''); // 「김 독자」と「김독자」は同じ人
+  const sheetPlain = t => String(t || '').split('\n').map(sheetStrip).join('\n'); // 訳すときに送る形（印は外す）
+  // 長さの上限：印の行は数えず、必ず残す。印のない行だけ、上から入るだけ残す
+  function cutMemo(t, max) {
+    let used = 0;
+    const out = [];
+    for (const ln of String(t || '').split('\n')) {
+      if (sheetMark(ln)) { out.push(ln); continue; }
+      if (used + ln.length + 1 > max) continue;
+      used += ln.length + 1; out.push(ln);
+    }
+    return out.join('\n').trim();
+  }
+  // 自動の更新のあと、印の行を前のメモどおりに戻す（📌は行まるごと、🔒は1〜3つめの欄）。消された印の行は戻す。同じ人の行は1つにまとめる
+  function keepLocks(old, next) {
+    const pin = new Map(), lock = new Map();
+    for (const ln of String(old || '').split('\n')) {
+      const m = sheetMark(ln), k = sheetKeyOf(ln);
+      if (!m || !k) continue;
+      if (m === '📌') pin.set(k, ln.trim()); else lock.set(k, sheetStrip(ln).trim());
+    }
+    const seen = new Set(), out = [];
+    for (const raw of String(next || '').split('\n')) {
+      const ln = sheetStrip(raw).trim(), k = sheetKeyOf(ln);
+      if (!ln) continue;
+      if (k && k !== '地の文') { if (seen.has(k)) continue; seen.add(k); }
+      if (pin.has(k)) { out.push(pin.get(k)); continue; }
+      if (lock.has(k)) {
+        const of = lock.get(k).split('｜'), f = ln.split('｜');
+        for (let i = 0; i < Math.min(3, of.length); i++) f[i] = of[i];
+        out.push('🔒' + f.join('｜'));
+        continue;
+      }
+      out.push(ln);
+    }
+    for (const [k, ln] of pin) if (!seen.has(k)) out.push(ln);
+    for (const [k, ln] of lock) if (!seen.has(k)) out.push('🔒' + ln);
+    return out.join('\n');
+  }
   const getSheet = () => {
     let v = GM_getValue(sheetKey(), '');
     if (!v) { // 前のバージョンの保存場所から引き継ぐ
@@ -1711,7 +1776,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     for (const line of String(old || '').split('\n')) {
       const f = line.split('｜');
       if (f.length < 3 || f[1].trim() === '用語') continue;
-      const key = f[0].split(/[=＝]/)[0].trim();
+      const key = sheetKeyOf(line);
       const p = f[2].trim();
       if (key && p && !/^[?？]$/.test(p)) pron.set(key, f[2]);
     }
@@ -1719,7 +1784,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     return String(next || '').split('\n').map(line => {
       const f = line.split('｜');
       if (f.length < 3 || f[1].trim() === '用語') return line;
-      const key = f[0].split(/[=＝]/)[0].trim();
+      const key = sheetKeyOf(line);
       if (!pron.has(key) || f[2].trim() === pron.get(key).trim()) return line;
       f[2] = pron.get(key);
       return f.join('｜');
@@ -1747,6 +1812,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       + `人物は1行に「原語=訳語｜性別｜一人称｜話し方・呼び方・関係」、用語は「原語=訳語｜用語｜短い説明」。\n`
       + `「地の文=」で始まる行があれば、そのままいちばん上に残す（書き換えない・消さない）。\n`
       + `すでにメモにある人物の一人称（3つめの欄）は、書き換えない。\n`
+      + `行の頭に「📌」がある行は、一字も変えずにそのまま書く。「🔒」がある行は、1〜3つめの欄（訳語・性別・一人称）を変えずに印も残す。\n`
       + (curLang() === 'zh' ? (ZH_NAMES_MEMO[c.zhNames] || ZH_NAMES_MEMO.kanji) + `今のメモの人名の訳語がこの書き方と違えば、この書き方に直す。\n` : '')
       + (curLang() === 'ko' ? `一人称は原文の言葉ごとに書く（例：나=俺／저=僕）。1つの言葉には訳を1つだけ書く（「나=俺、僕」のように2つ並べない。いちばんよく使う方を1つ選ぶ）。原文で나と저（우리と저희）を使い分ける人物は両方書き、片方しか使わない人物はその1つだけ書く。\n` : '')
       + `話し方は「タメ口」「敬語」と決めつけず、相手ごとに書く（例：ユハンには敬語、弟にはタメ口）。誰に対しても同じときだけ1語でよい。\n`
@@ -1756,7 +1822,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       const sm = c.sheetModel.trim() || SHEET_MODELS[c.provider];
       const models = sm ? [sm, ...modelList(c)] : modelList(c); // 安いモデルが使えなければ翻訳用のモデルで
       const res = await withRetry(m => llm(c, OUT_ZH ? `你是一名编辑，负责维护将${LZ().novel}翻译成中文所用的人物和术语笔记。` : OUT_EN ? `You are an editor who maintains character and term notes for translating ${LE().novel} into English.` : `あなたは${L().novel}を日本語に訳すための人物・用語メモを管理する編集者です。`, user, m), models, () => {});
-      const sheet = cutLines(keepPronouns(old, res.replace(/^```\w*\n?|```$/g, '').trim()), 6000);
+      const sheet = cutMemo(keepLocks(old, keepPronouns(old, res.replace(/^```\w*\n?|```$/g, '').trim())), 6000);
       if (sheet) GM_setValue(k, sheet);
     } catch { /* メモの更新に失敗しても翻訳には影響しない */ }
   }
@@ -1768,8 +1834,10 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     if (ins) user += `【追加の指示（必ず従う。作品名の指定がある行は、ページタイトルが一致する作品にだけ適用）】\n${ins}\n\n`;
     const sn = styleOf(c).note;
     if (sn) user += `【訳し方（必ず従う）】\n${sn}\n\n`;
-    if (c.glossary.trim()) user += `【用語集（原語=訳語）】\n${c.glossary.trim()}\n\n`;
-    const sheet = getSheet();
+    // 用語集は、この話（原文全体があればそれ、なければ今回の部分）に出てくる語だけ。分けて送っても毎回同じ内容になるので、キャッシュも効く
+    const gl = glossFor(c, (whole || '') + '\n' + (body || ''));
+    if (gl) user += `【用語集（原語=訳語）】\n${gl}\n\n`;
+    const sheet = sheetPlain(getSheet()).trim(); // 固定の印は外して送る
     const ni = narrInfo();
     if (ni.strict) user += `【地の文の一人称（最優先・必ず守る）】\n台詞（「」“”などの中や、—で始まる行）の外の地の文では、「나・내」は必ず「${ni.pron}」と訳す（複数の「우리」は「${ni.pron}たち」）。前の訳文や、語り手がほかの人物の体にいることに引っぱられない。台詞の中の一人称は、話している人物のメモに合わせる。\n\n`;
     else if (ni.line) user += `【地の文の一人称（最優先・必ず守る）】\n台詞（「」“”などの中や、—で始まる行）の外の地の文の「나・내」は、次に合わせて訳す：${ni.line}\n前の訳文や、語り手がほかの人物の体にいることに引っぱられない。台詞の中の一人称は、話している人物のメモに合わせる。\n\n`;
@@ -2446,7 +2514,7 @@ ${bodyHtml}
   function narratorPron() {
     if (!narrNow.name || narrNow.href !== location.href) return '';
     const nm = narrNow.name;
-    for (const line of String(getSheet() || '').split('\n')) {
+    for (const line of sheetPlain(getSheet()).split('\n')) {
       const f = line.split(/[｜|]/);
       if (f.length < 3) continue;
       const eq = f[0].split(/[=＝]/);
@@ -2770,7 +2838,7 @@ ${bodyHtml}
     if (narrMemo.v && now - narrMemo.at < 2000) return narrMemo.v;
     let v = { pron: '', line: '', strict: false };
     try {
-      const sh = String(getSheet() || '');
+      const sh = sheetPlain(getSheet());
       let m = sh.match(/^\s*地の文\s*[=＝]\s*(.+)$/m);
       if (m) {
         const rest = m[1].trim();
@@ -4114,7 +4182,7 @@ ${body}</main></body></html>`;
   }
 
   // ---------- 訳の記録の書き出し・読み込み（ほかの端末へ移す） ----------
-  const DATA_PREFIX = /^(cache2?:|live:|para:|sheet:|tail:|sel:|pos:|force:|ep:)/;
+  const DATA_PREFIX = /^(cache2?:|live:|para:|sheet:|gloss:|tail:|sel:|pos:|force:|ep:)/;
   function backupJson(remote) {
     const data = {};
     for (const k of GM_listValues()) if (DATA_PREFIX.test(k)) data[k] = GM_getValue(k);
@@ -4262,7 +4330,7 @@ ${body}</main></body></html>`;
   // 同期するもの：訳の記録（cache・para・live）・作品メモ（sheet）・前の話の続き（tail）・挿絵ありの印（ilmark）・
   //   まんが（WT）の記録（ezc_*）・設定（APIキー・GitHubの鍵は入れない）。訳した話をノベルに送る記録（ep:）や、ボタンの位置などは入れない。
   // 前回の同期のときの中身の印（kzsync:h）と比べて、こっちで変わった・向こうで変わった・消した を見分ける（両方で変わったら合わせる）
-  const SYNC_RE = /^(cache2?:|live:|para:|sheet:|tail:|ilmark:|ezc_(c|p|w|a|h|e|t):)/;
+  const SYNC_RE = /^(cache2?:|live:|para:|sheet:|gloss:|tail:|ilmark:|ezc_(c|p|w|a|h|e|t):)/;
   const SECRET_CFG = ['keys', 'key', 'gistToken', 'gistId'];
   const cfgForSync = () => { const c = Object.assign({}, GM_getValue('cfg', {}) || {}); SECRET_CFG.forEach(k => delete c[k]); return c; };
   const syncHash = v => hash(JSON.stringify(v));
@@ -4532,10 +4600,11 @@ ${body}</main></body></html>`;
           <label>同時に送る数（1で順番に。多いほど速いが回数制限に当たりやすい） <input name="parallel" type="number" min="1" max="6"></label>
           <label>1回に送る文字数 <input name="chunk" type="number" min="1000" step="500"></label>
           <div class="sec">用語・作品メモ</div>
-          <label>用語集（1行に「原語=訳語」） <textarea name="glossary" placeholder="例：&#10;김독자=キム・ドクシャ&#10;도깨비=トッケビ"></textarea></label>
+          <label>用語集・全作品共通（1行に「原語=訳語」。その話に出てくる語だけ送る） <textarea name="glossary" placeholder="例：&#10;도깨비=トッケビ"></textarea></label>
+          <label><span class="gloss-title">この作品の用語集</span>（1行に「原語=訳語」。自動では消えない。その話に出てくる語だけ送る） <textarea name="glossWork" placeholder="例：&#10;김독자=キム・ドクジャ&#10;배후성=後見星"></textarea></label>
           <label class="check"><input type="checkbox" name="autoSheet"> 作品メモを自動で作る（人物・一人称・口調を話をまたいで統一）</label>
           <label>作品メモの更新に使うモデル（空欄で既定。ClaudeはHaikuで安く） <input name="sheetModel"></label>
-          <label><span class="sheet-title">この作品のメモ</span>（自動更新・手で直してもOK。作品のページで開いたときに表示） <textarea name="sheet"></textarea></label>
+          <label><span class="sheet-title">この作品のメモ</span>（自動更新・手で直してもOK。行の頭に🔒＝名前・性別・一人称を固定、📌＝行まるごと固定。作品のページで開いたときに表示） <textarea name="sheet"></textarea></label>
           <label>追加の指示・韓国語のサイト用（1行に1つ。作品ごとに書き分けてOK） <textarea name="instructions" placeholder="例：『作品名』主人公ソン・ユハン（男）の一人称は地の文・台詞とも「俺」"></textarea></label>
           <label>追加の指示・中国語のサイト用（起点・晋江など） <textarea name="instructionsZh" placeholder="例：『作品名』主人公（男）の一人称は「俺」"></textarea></label>
           <label>中国語の人名の書き方 <select name="zhNames"><option value="kanji">漢字のまま（林動）</option><option value="kanji1">漢字＋最初だけ読み（林動（リン・ドン））</option><option value="kana">カタカナ（リン・ドン）</option></select></label>
@@ -4636,7 +4705,7 @@ ${body}</main></body></html>`;
       draft.fallbacks[curProv] = f('fallback').value.trim();
       draft.sheetModels[curProv] = f('sheetModel').value.trim();
     };
-    let sheetLoaded = '';
+    let sheetLoaded = '', glossLoaded = '';
     function settings(show, tab) {
       if (!show && !form.hidden && typeof applyMode === 'function') { try { applyMode(curTab); } catch { /* 切り替えに失敗しても画面は戻す */ } } // 閉じたときのタブでモードを決める
       form.hidden = !show; text.hidden = show;
@@ -4661,7 +4730,12 @@ ${body}</main></body></html>`;
       f('autoSheet').checked = !!c.autoSheet;
       f('quickStart').checked = c.quickStart !== false;
       f('sheet').value = sheetLoaded = getSheet();
-      $('.sheet-title').textContent = trUI(`この作品のメモ【${workName().slice(0, 30) || workKey()}】`);
+      f('glossWork').value = glossLoaded = getWorkGloss();
+      $('.gloss-title').textContent = trUI(`この作品の用語集【${workName().slice(0, 30) || workKey()}】`);
+      {
+        const fixedLen = String(sheetLoaded || '').split('\n').filter(l => sheetMark(l)).join('\n').length;
+        $('.sheet-title').textContent = trUI(`この作品のメモ【${workName().slice(0, 30) || workKey()}】`) + (fixedLen > 4000 ? `（固定の行が多めです：${fixedLen}字。毎回送るので料金が少し増えます）` : '');
+      }
       f('sheetModel').value = c.sheetModel;
       f('sheetModel').placeholder = SHEET_MODELS[c.provider] || trUI('翻訳と同じモデル');
       fillModels();
@@ -4887,6 +4961,11 @@ ${body}</main></body></html>`;
         if (f('sheet').value !== sheetLoaded) {
           if (f('sheet').value.trim()) GM_setValue(sheetKey(), f('sheet').value.trim());
           else GM_deleteValue(sheetKey());
+        }
+        if (f('glossWork').value !== glossLoaded) {
+          if (f('glossWork').value.trim()) GM_setValue(glossKey(), f('glossWork').value.trim());
+          else GM_deleteValue(glossKey());
+          glossLoaded = f('glossWork').value;
         }
         settings(false); st.textContent = trUI('設定を保存しました');
         // 表示・翻訳の言語を変えたとき：WTの訳す言語も合わせて、ページを読み直す（画面の文字を切り替えるため）
