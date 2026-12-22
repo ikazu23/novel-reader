@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.7.2
+// @version      10.7.3
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -526,7 +526,7 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   };
   const LANGS = {
     ko: { name: '韓国語', novel: '韓国語ウェブ小説', min: 2,
-      names: '人名はカタカナ表記。店名・施設名・組織名・スキル名・アイテム名など意味のある固有名詞は、音をそのままカタカナにせず、意味が伝わる日本語にする（例：책방=本屋、固有の部分だけカタカナ）。' },
+      names: '人名はカタカナ表記。名字のない名前だけの呼び方や、「〜이」「〜아」「〜야」が付いた呼び方でも、漢字を当てずにカタカナにする（例：연준이→ヨンジュン、민수야→ミンス。名前の後ろの이・아・야は訳さない）。店名・施設名・組織名・スキル名・アイテム名など意味のある固有名詞は、音をそのままカタカナにせず、意味が伝わる日本語にする（例：책방=本屋、固有の部分だけカタカナ）。' },
     zh: { name: '中国語', novel: '中国語ウェブ小説', min: 4,
       names: '人名・地名は原文の漢字を日本の字体（新字体）に直して使う。簡体字・繁体字のまま残さない。門派・組織・功法・スキル・アイテムなどの固有名詞は漢字を活かしつつ、日本の読者に意味が伝わる表記にする。' },
     en: { name: '英語', novel: '英語のウェブ小説', min: 8,
@@ -1726,6 +1726,29 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     }
     return out.join('\n');
   }
+  // 名前だけの呼び方（김연준→연준・연준이）を、用語集・メモのフルネームの訳から作って足す（韓国語の3文字の名前だけ）。
+  // AIは名前だけで出てくると漢字を当てがち（연준이→連準）なので、訳し方を先に教える
+  function givenNames(c, text) {
+    if (curLang() !== 'ko' || OUT_X) return '';
+    const t = String(text || ''), out = [], seen = new Set();
+    let raw = '';
+    try { raw = getWorkGloss() + '\n' + String(c.glossary || '') + '\n' + sheetPlain(getSheet()); } catch { return ''; }
+    for (const line of raw.split('\n')) {
+      const m = line.trim().match(/^([가-힣]{3})\s*[=＝]\s*([^｜|]+)/);
+      if (!m) continue;
+      const given = m[1].slice(1), ja = m[2].trim().split(/[・･]/).pop().trim();
+      if (!ja || ja === m[2].trim() || seen.has(given) || /[가-힣]/.test(ja)) continue;
+      // 名前の最後の字にパッチム（終わりの子音）があるかで、付く呼び方が変わる（연준이・연준아／민수야）
+      const last = given.charCodeAt(given.length - 1), batchim = (last - 0xAC00) % 28 !== 0;
+      const calls = batchim ? ['이', '아'] : ['야'];
+      // 「독자（読者）」「지원（支援）」のような普通の言葉と間違えないよう、呼び方の形（〜이・〜아・〜야・〜 씨・〜님）で出てくるときだけ
+      if (!new RegExp(given + '(?:' + [...calls, ' ?씨', '님'].join('|') + ')').test(t)) continue;
+      if (raw.split('\n').some(l => new RegExp('^' + given + '\\s*[=＝]').test(l.trim()))) continue; // 名前だけの行がもうある
+      seen.add(given);
+      out.push(`${given}=${ja}（${m[1]}の名前だけの呼び方。人名として「${calls.map(x => given + x).join('」「')}」「${given} 씨」などで出てきたときは${ja}。普通の言葉として使われているときは関係ない）`);
+    }
+    return out.join('\n');
+  }
   // 用語集の行を「原語→訳語」の組にする
   const glossPairs = gl => String(gl || '').split('\n').map(l => l.trim().match(/^([^=＝]+?)\s*[=＝]\s*(.+)$/)).filter(Boolean).map(m => [m[1].trim(), m[2].trim()]);
   // メモの行の訳語（1つめの欄）が用語集と違えば、用語集の訳語に直す（AIが守らなくても必ずそろう）
@@ -1942,7 +1965,8 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     const sn = styleOf(c).note;
     if (sn) user += `【訳し方（必ず従う）】\n${sn}\n\n`;
     // 用語集は、この話（原文全体があればそれ、なければ今回の部分）に出てくる語だけ。分けて送っても毎回同じ内容になるので、キャッシュも効く
-    const gl = glossFor(c, (whole || '') + '\n' + (body || ''));
+    const glText = (whole || '') + '\n' + (body || '');
+    const gl = [glossFor(c, glText), givenNames(c, glText)].filter(Boolean).join('\n');
     if (gl) user += `【用語集（原語=訳語。最優先：作品メモ・前の訳文と違っても、必ずこの訳語を使う。『』［］【】の中でも同じ）】\n${gl}\n\n`;
     const sheet = sheetPlain(getSheet()).trim(); // 固定の印は外して送る
     const ni = narrInfo();
