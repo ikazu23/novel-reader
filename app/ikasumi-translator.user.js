@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.65
+// @version      10.6.67
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -742,7 +742,7 @@ Rules:
 - 直訳ではなく、日本の小説として自然な文体にする。語順・主語の省略・語尾は日本語として自然に整える。
 - 会話文は人物の性格・関係性に合った口語にする。
 ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモではなく、セリフごとに原文の文末で決める。-습니다／-ㅂ니다／-습니까・-요・-죠／-지요・-네요・-군요・-거든요・-ㄹ게요・-세요・-ㄹ까요・-는데요・-잖아요で終わるセリフは丁寧語（です・ます）、-아／-어・-야・-지・-냐・-니・-자・-거든・-잖아で終わるセリフはタメ口にする。해요体（요で終わる）は柔らかめの「です・ます」（〜ですよ、〜ますね）にして、「〜だよ」「〜じゃん」にしない。同じ人物でも、相手や場面で切り替わるのは原文どおりにする。\n' : ''}- 与えられた文脈（話全体の原文、直前の訳文）を踏まえ、呼称・一人称・口調・代名詞を一貫させる。
-- 用語集・作品メモがある場合、その訳語に必ず従う。
+- 用語集・作品メモがある場合、その訳語に必ず従う。用語集と作品メモ・前の訳文で訳語が違うときは、用語集を優先する。『』［］【】の中の名前・称号でも、用語集の語は用語集の訳語にする（意味を訳したり漢字を当てたりしない）。
 - ${namesJa(l)}
 - 出力は訳文のみ。前置き、注釈、見出しは一切付けない。
 - 文字化け（漢字・記号・ハングル・英字などがでたらめに混ざった、読めない文字の羅列）は訳さず、原文の文字を一字も変えずにそのまま出す。
@@ -1500,7 +1500,21 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
         const code = j.err.type === 'overloaded_error' ? 529 : j.err.type === 'rate_limit_error' ? 429 : 500;
         throw new Error(code + ': ' + (j.err.message || j.err.type));
       }
-      if (j.stop === 'refusal') throw new Error('BLOCKED: refusal');
+      // 断られたか：止められた（refusal）か、訳す依頼なのに番号の付いた訳がなく、断りの文だけが返ってきた
+      const refusedText = !j.text.includes('[[') && /\[\[\d+\]\]/.test(msg) && j.text.length < 1500
+        && /I (?:can(?:'|’)?t|cannot|am not able|'m not able|won(?:'|’)t)|unable to|申し訳|できません|控えさせて|お手伝いでき/i.test(j.text);
+      if (j.stop === 'refusal' || refusedText) {
+        // 著作権（そのまま書き写す・全文の訳）を理由に断られたときは、ほかのAIで回避しない（いつも通り止まる）
+        const copyright = /copyright|著作権|reproduc|verbatim|line-by-line|word-for-word|著作物|転載/i.test(j.text);
+        const gk = (c.keys && c.keys.gemini) || '';
+        if (!copyright && gk) {
+          // 成人向けの場面などで断られた：その部分だけGeminiで訳す（Geminiの設定・モデルを使う）
+          const g = Object.assign({}, c, { provider: 'gemini', key: gk, model: (c.models && c.models.gemini) || '', fallback: (c.fallbacks && c.fallbacks.gemini) || '' });
+          try { ui.toast(trUI('Claudeに断られた部分をGeminiで訳しています'), 4000); } catch { /* 表示できなくても訳は続ける */ }
+          return llm(g, system, user, '', onText);
+        }
+        throw new Error('BLOCKED: refusal' + (copyright ? ' (copyright)' : ''));
+      }
       return j.text;
     }
     // Solar（韓国Upstage）：OpenAI互換。原文を書き写したり同じ文を繰り返したりしやすいので、指示を足す
@@ -1711,6 +1725,42 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     }
     return out.join('\n');
   }
+  // 用語集の行を「原語→訳語」の組にする
+  const glossPairs = gl => String(gl || '').split('\n').map(l => l.trim().match(/^([^=＝]+?)\s*[=＝]\s*(.+)$/)).filter(Boolean).map(m => [m[1].trim(), m[2].trim()]);
+  // メモの行の訳語（1つめの欄）が用語集と違えば、用語集の訳語に直す（AIが守らなくても必ずそろう）
+  function glossFix(gl, memo) {
+    const map = new Map(glossPairs(gl).map(([k, v]) => [k.replace(/\s+/g, ''), v]));
+    if (!map.size) return memo;
+    return String(memo || '').split('\n').map(line => {
+      const mk = sheetMark(line), body = sheetStrip(line);
+      const m = body.match(/^([^=＝]+?)\s*([=＝])\s*([^｜]*)(.*)$/);
+      if (!m) return line;
+      const v = map.get(m[1].replace(/\s+/g, ''));
+      if (!v || m[3].trim() === v) return line;
+      return mk + m[1] + m[2] + v + m[4];
+    }).join('\n');
+  }
+  // 訳した段落に、用語集の訳語が入っているか（原文にその語があるのに訳語がない→直したい段落）。
+  // 2文字以下の語は別の言葉の一部と間違えやすいので見ない。「キム・ドクジャ」は「ドクジャ」だけでもよい
+  let glossOffCache = { key: null, pairs: [] };
+  function glossOff(t, src) {
+    if (t == null || !src) return '';
+    let raw = '';
+    try { raw = getWorkGloss() + '\n' + String(cfg().glossary || ''); } catch { return ''; }
+    if (glossOffCache.key !== raw) {
+      const seen = new Set();
+      glossOffCache = { key: raw, pairs: glossPairs(raw).filter(([k]) => { const n = k.replace(/\s+/g, ''); if (seen.has(n) || n.length < 3) return false; seen.add(n); return true; }) };
+    }
+    // 原文は空白を除いて比べる（「혹부리 왕」と「혹부리왕」のような分かち書きの揺れを同じ語として見る）
+    const s = String(src).replace(/<[^>]+>/g, '').replace(/\s+/g, ''), tt = String(t).replace(/<[^>]+>/g, '');
+    for (const [k, v] of glossOffCache.pairs) {
+      if (!s.includes(k.replace(/\s+/g, ''))) continue;
+      const last = v.split(/[・･]/).pop();
+      if (tt.includes(v) || (last.length >= 2 && last !== v && tt.includes(last))) continue;
+      return k;
+    }
+    return '';
+  }
   // メモが上限を超えたら、行の途中ではなく行の区切りで切る（1行まるごと残すか消すか）
   const cutLines = (t, max) => { if (t.length <= max) return t; let o = ''; for (const ln of t.split('\n')) { if ((o ? o.length + 1 : 0) + ln.length > max) break; o += (o ? '\n' : '') + ln; } return o || t.slice(0, max); };
   // ---------- メモの固定の印 ----------
@@ -1847,7 +1897,8 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     }
     if (!c.autoSheet || !trText.trim()) return;
     const k = sheetKey(), old = GM_getValue(k, '');
-    const user = OUT_ZH ? `【当前笔记】\n${old || '（无）'}\n\n【本章原文】\n${src.slice(0, 30000)}\n\n【本章译文】\n${trText.slice(0, 30000)}\n\n`
+    const gl = glossFor(c, src); // この話に出てくる用語集の語（メモもこの訳語で書く）
+    const user0 = OUT_ZH ? `【当前笔记】\n${old || '（无）'}\n\n【本章原文】\n${src.slice(0, 30000)}\n\n【本章译文】\n${trText.slice(0, 30000)}\n\n`
       + `请根据本章译文实际采用的译法更新笔记，并输出完整笔记。\n`
       + `人物每行一个：“原文=中文译名｜性别｜说话方式・称呼・关系”；术语：“原文=中文｜术语｜简短说明”。\n`
       + `只写登场人物和反复出现的专有名词，最多50行。已有条目如无矛盾不要改动。只输出笔记内容。` : OUT_EN ? `[Current notes]\n${old || '(none)'}\n\n[Original of this chapter]\n${src.slice(0, 30000)}\n\n[Translation of this chapter]\n${trText.slice(0, 30000)}\n\n`
@@ -1864,11 +1915,13 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       + `話し方は「タメ口」「敬語」と決めつけず、相手ごとに書く（例：ユハンには敬語、弟にはタメ口）。誰に対しても同じときだけ1語でよい。\n`
       + `1人1行・120字くらいまで。話し方は相手（またはグループ）ごとに「敬語／丁寧語／タメ口」とその種類（落ち着いた・親しげな・乱暴な など）、呼び方（二人称・呼び名）を書く。その人らしい語尾は1〜2個だけ書き（例：〜ないのか？、〜でしょ）、たくさん並べない。使わない言い方がはっきりしていれば書く（例：荒い言葉（〜ねえ）は使わない）。肩書き・異名は1〜2個まで。長すぎる既存の項目は、訳名・一人称・呼び方を変えずに短くまとめ直す。\n`
       + `登場人物と繰り返し出る固有名詞だけ、最大50行・全体で5000字以内。既存の項目は矛盾がない限り変えない（短くまとめ直すのはよい）。メモ本文のみ出力。`;
+    // 用語集の語は、訳文の訳し方ではなく用語集の訳語でメモに書く（訳し間違いがメモに入って次の話に広がらないように）
+    const user = gl ? (OUT_ZH ? `【术语表（笔记中的译名必须与此一致）】\n${gl}\n\n` : OUT_EN ? `[Glossary (use exactly these names in the notes)]\n${gl}\n\n` : `【用語集（メモの訳語は必ずこれに合わせる。訳文と違っていても用語集が正しい）】\n${gl}\n\n`) + user0 : user0;
     try {
       const sm = c.sheetModel.trim() || (c.provider === 'claude' ? await newestHaiku(c) : SHEET_MODELS[c.provider]);
       const models = sm ? [sm, ...modelList(c)] : modelList(c); // 安いモデルが使えなければ翻訳用のモデルで
       const res = await withRetry(m => llm(c, OUT_ZH ? `你是一名编辑，负责维护将${LZ().novel}翻译成中文所用的人物和术语笔记。` : OUT_EN ? `You are an editor who maintains character and term notes for translating ${LE().novel} into English.` : `あなたは${L().novel}を日本語に訳すための人物・用語メモを管理する編集者です。`, user, m), models, () => {});
-      const sheet = cutMemo(keepLocks(old, keepPronouns(old, res.replace(/^```\w*\n?|```$/g, '').trim())), 6000);
+      const sheet = cutMemo(keepLocks(old, glossFix(gl, keepPronouns(old, res.replace(/^```\w*\n?|```$/g, '').trim()))), 6000);
       if (sheet) GM_setValue(k, sheet);
     } catch { /* メモの更新に失敗しても翻訳には影響しない */ }
   }
@@ -1882,12 +1935,12 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     if (sn) user += `【訳し方（必ず従う）】\n${sn}\n\n`;
     // 用語集は、この話（原文全体があればそれ、なければ今回の部分）に出てくる語だけ。分けて送っても毎回同じ内容になるので、キャッシュも効く
     const gl = glossFor(c, (whole || '') + '\n' + (body || ''));
-    if (gl) user += `【用語集（原語=訳語）】\n${gl}\n\n`;
+    if (gl) user += `【用語集（原語=訳語。最優先：作品メモ・前の訳文と違っても、必ずこの訳語を使う。『』［］【】の中でも同じ）】\n${gl}\n\n`;
     const sheet = sheetPlain(getSheet()).trim(); // 固定の印は外して送る
     const ni = narrInfo();
     if (ni.strict) user += `【地の文の一人称（最優先・必ず守る）】\n台詞（「」“”などの中や、—で始まる行）の外の地の文では、「나・내」は必ず「${ni.pron}」と訳す（複数の「우리」は「${ni.pron}たち」）。前の訳文や、語り手がほかの人物の体にいることに引っぱられない。台詞の中の一人称は、話している人物のメモに合わせる。\n\n`;
     else if (ni.line) user += `【地の文の一人称（最優先・必ず守る）】\n台詞（「」“”などの中や、—で始まる行）の外の地の文の「나・내」は、次に合わせて訳す：${ni.line}\n前の訳文や、語り手がほかの人物の体にいることに引っぱられない。台詞の中の一人称は、話している人物のメモに合わせる。\n\n`;
-    if (sheet) user += `【この作品の人物・用語メモ（訳語・一人称・呼び方はこれに合わせる。${curLang() === 'ko' ? '一人称が「나=俺／저=僕」（「、」区切りでも同じ）のように原文の言葉ごとに書いてある人物は、その人物の台詞でも、その人物が語り手の地の文でも、原文が나（우리）なら나の訳、저（저희）なら저の訳を使う。1つの言葉に訳が2つ以上書いてあるとき（「나=俺、僕」など）は、最初の1つだけを使う。' : ''}ただし敬語かタメ口かは、メモではなく毎回原文の言い方に合わせる。例：韓国語の습니다体は丁寧語。요で終わる해요体も丁寧語なので、柔らかめの「です・ます」（〜ですよ、〜ますね）にして「〜だよ」「〜じゃん」にはしない。반말はタメ口）】\n${sheet}\n\n`;
+    if (sheet) user += `【この作品の人物・用語メモ（訳語・一人称・呼び方はこれに合わせる。ただし用語集にある語は用語集の訳語を使う。${curLang() === 'ko' ? '一人称が「나=俺／저=僕」（「、」区切りでも同じ）のように原文の言葉ごとに書いてある人物は、その人物の台詞でも、その人物が語り手の地の文でも、原文が나（우리）なら나の訳、저（저희）なら저の訳を使う。1つの言葉に訳が2つ以上書いてあるとき（「나=俺、僕」など）は、最初の1つだけを使う。' : ''}ただし敬語かタメ口かは、メモではなく毎回原文の言い方に合わせる。例：韓国語の습니다体は丁寧語。요で終わる해요体も丁寧語なので、柔らかめの「です・ます」（〜ですよ、〜ますね）にして「〜だよ」「〜じゃん」にはしない。반말はタメ口）】\n${sheet}\n\n`;
     const tail = prevTail();
     if (tail) user += `【この作品の前に読んだ話の最後の訳文（話の続きとして、文体・呼称・一人称をそろえる。ただし一人称は、人物・用語メモに書いてあればメモを優先し、ここと違っていてもメモに合わせる。ここは訳さない）】\n${tail}\n\n`;
     if (whole) user += `【${wholeLabel || 'この話の原文全体'}（文脈把握用。ここは訳さない）】\n${whole}\n\n`;
@@ -2915,11 +2968,11 @@ ${bodyHtml}
   const JA_KO = /[\u3040-\u30FF\u4E00-\u9FFF][\uAC00-\uD7A3]|[\uAC00-\uD7A3][\u3040-\u30FF\u4E00-\u9FFF]/;
   const strayKo = (t, src) => t != null && !OUT_X && curLang() === 'ko' && JA_KO.test(stripTags(String(src ? dropGlitch(t, src) : t)));
   // 前の訳より今度の訳のほうがよいか（韓国語が少ない、または同じでずれ・1文字の漏れが直った）
-  const betterTr = (t, old, src) => old == null || leftIn(t, src) < leftIn(old, src) || (leftIn(t, src) <= leftIn(old, src) && ((oddLen(old, src) && !oddLen(t, src)) || (strayKo(old, src) && !strayKo(t, src) && !oddLen(t, src)) || (pronounOff(old, src) && !pronounOff(t, src) && !oddLen(t, src))));
+  const betterTr = (t, old, src) => old == null || leftIn(t, src) < leftIn(old, src) || (leftIn(t, src) <= leftIn(old, src) && ((oddLen(old, src) && !oddLen(t, src)) || (strayKo(old, src) && !strayKo(t, src) && !oddLen(t, src)) || (pronounOff(old, src) && !pronounOff(t, src) && !oddLen(t, src)) || (glossOff(old, src) && !glossOff(t, src) && !oddLen(t, src) && !strayKo(t, src) && !pronounOff(t, src))));
   // 韓国語が残っている（または訳が抜けた・ずれた・1文字漏れた）段落か
-  const needsFix = (t, src) => t == null || leftIn(t, src) > 0 || oddLen(t, src) || strayKo(t, src) || pronounOff(t, src);
+  const needsFix = (t, src) => t == null || leftIn(t, src) > 0 || oddLen(t, src) || strayKo(t, src) || pronounOff(t, src) || !!glossOff(t, src);
   // 直したい理由（お知らせと印に出す）
-  const fixWhy = (t, src) => t == null ? '訳なし' : leftIn(t, src) > 0 ? L().name : strayKo(t, src) ? '1文字漏れ' : oddLen(t, src) ? '長さ' : pronounOff(t, src) ? '一人称' : '';
+  const fixWhy = (t, src) => t == null ? '訳なし' : leftIn(t, src) > 0 ? L().name : strayKo(t, src) ? '1文字漏れ' : oddLen(t, src) ? '長さ' : pronounOff(t, src) ? '一人称' : glossOff(t, src) ? '用語' : '';
   // 「◯段落は韓国語のまま」：理由がみんな韓国語・訳なしならそのまま。ほかの理由があれば中身を書く（例：直したい段落9個：一人称7・長さ2）
   function badMsg(tr, srcs) {
     const cnt = {};
@@ -2935,7 +2988,7 @@ ${bodyHtml}
     els.forEach((e, i) => {
       const w = fixWhy(tr[i], srcs[i]);
       if (!w || !e.isConnected) return;
-      e.dataset.kztlWhy = w; e.title = '直したい理由：' + (w === '長さ' ? '訳の長さが原文と合わない（抜け・ずれかも）' : w === '一人称' ? '地の文の一人称がメモと違う' : w === '1文字漏れ' ? '韓国語が1文字まじっている' : w === '訳なし' ? '訳がない' : L().name + 'が残っている');
+      e.dataset.kztlWhy = w; e.title = '直したい理由：' + (w === '長さ' ? '訳の長さが原文と合わない（抜け・ずれかも）' : w === '一人称' ? '地の文の一人称がメモと違う' : w === '用語' ? '用語集の訳語が入っていない（' + glossOff(tr[i], srcs[i]) + '）' : w === '1文字漏れ' ? '韓国語が1文字まじっている' : w === '訳なし' ? '訳がない' : L().name + 'が残っている');
       e.style.outline = '2px dotted #e8913a'; e.style.outlineOffset = '2px';
     });
   }
@@ -2945,6 +2998,8 @@ ${bodyHtml}
   // Geminiが途中で止めた・通信が切れたときの理由（日本語で）
   const stopWhy = m => /RECITATION/.test(m) ? '途中で止められた：既存の本の文章に似ているとGeminiが判断（RECITATION）'
     : /SAFETY|PROHIBITED|BLOCKLIST|SPII/.test(m) ? '途中で止められた：Geminiの安全フィルター（' + m.replace(/^BLOCKED:\s*/, '') + '）'
+    : /refusal \(copyright\)/.test(m) ? 'Claudeに断られた（著作権が理由）'
+    : /refusal/.test(m) ? 'Claudeに断られた（Geminiのキーも入れておくと、断られた部分だけGeminiで訳します）'
     : /^CUT/.test(m) ? '途中で通信が切れた（' + m.replace(/^CUT:\s*/, '') + '）。届いた所までは使いました'
     : '途中で止められた（' + m.replace(/^BLOCKED:\s*/, '') + '）';
   const failWhy = () => chunkFail ? (chunkFail.label ? chunkFail.label : chunkFail.err ? 'エラー: ' + chunkFail.err : `返事が読み取れなかった：「${chunkFail.head.replace(/\s+/g, ' ').slice(0, 60)}」`) : '';
