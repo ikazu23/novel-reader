@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.64
+// @version      10.6.65
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -674,7 +674,7 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
 
   const MODELS = { gemini: 'gemini-3.5-flash', claude: 'claude-sonnet-5', openai: 'deepseek-flash', plamo: 'plamo', solar: 'solar-pro4' };
   // 一覧に出す候補
-  const CANDIDATES = { claude: ['claude-sonnet-5-5', 'claude-sonnet-5', 'claude-opus-5-5', 'claude-haiku-4-5-20251001'], openai: ['deepseek-flash', 'deepseek-v4-pro'], solar: ['solar-pro4'] };
+  const CANDIDATES = { claude: ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-opus-5-5', 'claude-haiku-4-5-20251001'], openai: ['deepseek-flash', 'deepseek-v4-pro'], solar: ['solar-pro4'] };
   // 訳し方：読みやすさ寄り（今まで通り）・バランス・忠実寄り。temp は文のばらつき（null なら今まで通り）
   const STYLES = {
     read: { temp: null, note: '' },
@@ -687,7 +687,7 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   // 混雑時の予備（賢いモデルのみ。Lite系は入れない）
   const FALLBACKS = { gemini: 'gemini-3-flash-preview, gemini-2.5-flash', claude: '', openai: '', plamo: '', solar: '' };
   // 作品メモの更新に使う安いモデル（空欄なら翻訳と同じモデル）
-  const SHEET_MODELS = { claude: 'claude-haiku-4-5-20251001', gemini: '', openai: '', plamo: '', solar: '' };
+  const SHEET_MODELS = { claude: 'claude-haiku-5-5', gemini: '', openai: '', plamo: '', solar: '' };
   const DEF = {
     mode: 'inplace', style: 'read', think: '', provider: 'gemini', key: '', model: '', baseUrl: 'https://api.deepseek.com', chunk: 4000, instructions: '', instructionsZh: '', zhNames: 'kanji', fallback: '', parallel: 2, adult: true, autoSheet: true, quickStart: true,
     glossary: '', bili: false,
@@ -1186,6 +1186,21 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     }));
   }
 
+  // 作品メモ用：いちばん新しいHaiku（Anthropicの一覧は新しい順）。1日1回だけ確かめ、取れなければ前回の値か既定
+  const haikuOf = ids => ids.find(n => /^claude-haiku-/.test(n) && !/-\d{8}$/.test(n)) || ids.find(n => /^claude-haiku-/.test(n)) || '';
+  function rememberHaiku(ids) {
+    const h = haikuOf(ids || []);
+    if (h) try { GM_setValue('claudeHaiku', { id: h, at: Date.now() }); } catch { /* 覚えられなくても既定で動く */ }
+    return h;
+  }
+  async function newestHaiku(c) {
+    let v = null;
+    try { v = GM_getValue('claudeHaiku', null); } catch { /* なし */ }
+    if (v && v.id && Date.now() - (v.at || 0) < 864e5) return v.id;
+    try { const h = rememberHaiku(await listOtherModels('claude', c.key)); if (h) return h; } catch { /* 取れなければ下へ */ }
+    return (v && v.id) || SHEET_MODELS.claude;
+  }
+
   // ---------- ストリーミング応答の読み取り ----------
   const sseEvents = t => t.split(/\r?\n/).filter(l => l.startsWith('data:'))
     .map(l => { try { return JSON.parse(l.slice(5).trim()); } catch { return null; } }).filter(Boolean);
@@ -1454,15 +1469,32 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       return j.text;
     }
     if (c.provider === 'claude') {
-      const j = await req('https://api.anthropic.com/v1/messages', {
+      // 考える量：既定（空）は「考えない」＝すぐ訳が届き、考えた分の料金もかからない。
+      // 低〜特高を選ぶと、考えてから訳す（effort）。使えないモデルは、使える送り方を覚えて次からそれで送る
+      const want = THINK_LEVELS.includes(c.think) ? c.think : '';
+      const tk = 'claude:' + model + '|' + want;
+      let mode = thinkFix.has(tk) ? thinkFix.get(tk) : (want || 'off');
+      const thinkBody = m => (m === 'off' ? { thinking: { type: 'disabled' } }
+        : m ? { thinking: { type: 'adaptive' }, output_config: { effort: m } } : {});
+      const send = m => req('https://api.anthropic.com/v1/messages', {
         'x-api-key': c.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true',
       }, {
-        model, max_tokens: 32000, stream: true,
+        model, max_tokens: 32000, stream: true, ...thinkBody(m),
         // 話全体の原文などの共通部分をキャッシュ：2回目以降の塊は入力が約1/10の料金になり、回数制限にも当たりにくくなる
         system: [{ type: 'text', text: system },
           ...(ctx ? [{ type: 'text', text: ctx, cache_control: { type: 'ephemeral' } }] : [])],
         messages: [{ role: 'user', content: msg }],
       }, { parse: parseClaude, onText });
+      let j;
+      for (;;) {
+        try { j = await send(mode); break; } catch (e) {
+          // 「その考え方は使えない」と言われたら、1段ずつ弱めて送り直す（特高→高、オフ→低、それでもだめなら指定なし）
+          if (!(e && /^400/.test(e.message) && /think|effort|output_config/i.test(e.message)) || mode === '') throw e;
+          mode = mode === 'xhigh' ? 'high' : mode === 'off' ? 'low' : '';
+          thinkFix.set(tk, mode);
+          try { GM_setValue('thinkFix', Object.fromEntries(thinkFix)); } catch { /* 覚えられなくても動く */ }
+        }
+      }
       if (j.err) {
         // 途中で混雑・回数制限になった場合も、待って再試行できるようにする
         const code = j.err.type === 'overloaded_error' ? 529 : j.err.type === 'rate_limit_error' ? 429 : 500;
@@ -1833,7 +1865,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       + `1人1行・120字くらいまで。話し方は相手（またはグループ）ごとに「敬語／丁寧語／タメ口」とその種類（落ち着いた・親しげな・乱暴な など）、呼び方（二人称・呼び名）を書く。その人らしい語尾は1〜2個だけ書き（例：〜ないのか？、〜でしょ）、たくさん並べない。使わない言い方がはっきりしていれば書く（例：荒い言葉（〜ねえ）は使わない）。肩書き・異名は1〜2個まで。長すぎる既存の項目は、訳名・一人称・呼び方を変えずに短くまとめ直す。\n`
       + `登場人物と繰り返し出る固有名詞だけ、最大50行・全体で5000字以内。既存の項目は矛盾がない限り変えない（短くまとめ直すのはよい）。メモ本文のみ出力。`;
     try {
-      const sm = c.sheetModel.trim() || SHEET_MODELS[c.provider];
+      const sm = c.sheetModel.trim() || (c.provider === 'claude' ? await newestHaiku(c) : SHEET_MODELS[c.provider]);
       const models = sm ? [sm, ...modelList(c)] : modelList(c); // 安いモデルが使えなければ翻訳用のモデルで
       const res = await withRetry(m => llm(c, OUT_ZH ? `你是一名编辑，负责维护将${LZ().novel}翻译成中文所用的人物和术语笔记。` : OUT_EN ? `You are an editor who maintains character and term notes for translating ${LE().novel} into English.` : `あなたは${L().novel}を日本語に訳すための人物・用語メモを管理する編集者です。`, user, m), models, () => {});
       const sheet = cutMemo(keepLocks(old, keepPronouns(old, res.replace(/^```\w*\n?|```$/g, '').trim())), 6000);
@@ -4639,7 +4671,7 @@ ${body}</main></body></html>`;
           <label>追加の指示・中国語のサイト用（起点・晋江など） <textarea name="instructionsZh" placeholder="例：『作品名』主人公（男）の一人称は「俺」"></textarea></label>
           <label>中国語の人名の書き方 <select name="zhNames"><option value="kanji">漢字のまま（林動）</option><option value="kanji1">漢字＋最初だけ読み（林動（リン・ドン））</option><option value="kana">カタカナ（リン・ドン）</option></select></label>
           <label>訳し方（新しく訳す話から） <select name="style"><option value="read">読みやすさ寄り（今まで通り）</option><option value="bal">バランス（付け足しを控える）</option><option value="faith">忠実寄り（原文の言い回しどおり）</option></select></label>
-          <label>考える量（Geminiのみ。多いほど遅く高くなる） <select name="think"><option value="">最小（4系は低）</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="xhigh">特高（使えないモデルは高）</option></select></label>
+          <label>考える量（Gemini・Claude。多いほど遅く高くなる） <select name="think"><option value="">最小（Claudeは考えない）</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="xhigh">特高（使えないモデルは高）</option></select></label>
           <div class="row"><button data-a="save" class="primary">保存</button><button data-a="cancel">戻る</button></div>
           <div class="sec">記録の引っ越し・バックアップ</div>
           <label>訳の記録（ほかの端末へ移すとき。APIキーは含まれません）</label>
@@ -4783,6 +4815,7 @@ ${body}</main></body></html>`;
       if (!key || prov === 'plamo') return;
       try {
         const list = prov === 'gemini' ? await listGeminiModels(key) : await listOtherModels(prov, key, f('baseUrl').value);
+        if (prov === 'claude') rememberHaiku(list);
         if (list.length && f('provider').value === prov) put(list, '（選ぶとモデル名に入ります・取得済み）');
       } catch { /* 取得できなければ既定の候補のまま */ }
     }
