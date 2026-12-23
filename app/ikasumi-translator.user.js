@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.7.5
+// @version      10.7.6
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -640,7 +640,9 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   // イカ墨ノベルなど、ページ側が作品・話の目印を出しているときはそれを使う
   //   <html data-kztl-work="作品ID" data-kztl-title="作品名" data-kztl-ep="話ID" data-kztl-ep-title="話のタイトル">
   //   本文の入れ物には data-kztl-body
-  const mark = () => document.documentElement.dataset;
+  // 先読み（次の話を裏で訳す）のあいだだけ、話の目印を次の話にする（題名・話の見分けを次の話のものに）。同期の処理の中だけで使う
+  let markOverride = null;
+  const mark = () => markOverride || document.documentElement.dataset;
   const onKzNovel = () => location.host === 'ikazu23.github.io' || !!mark().kztlEp; // イカ墨ノベルの画面か
   // イカ墨ノベルが本文に付ける飾り：単語帳の下線（kw）・知らない単語の色（ko-new）・自分の訳がまだの段落のうす字（ko-untr）・検索の色（sh）は
   // 本の装飾ではないので、ただの文字として扱う。単語メモの印（ko-note-mark）・自分の訳の欄（ko-tr）は訳す文字に入れない
@@ -4187,7 +4189,98 @@ ${body}</main></body></html>`;
     scrBox.h.hidden = false;
     setTimeout(() => { try { scrBox.ta.focus(); } catch { /* なし */ } }, 50);
   }
+  // ---------- 次の話を先に訳す（イカ墨ノベルに取り込んだ原文の本） ----------
+  // 今の話を訳し終えて、作品メモの書き直しも終わったら、ノベルに次の話の本文をもらって裏で訳し、段落ごとの記録（para:作品）に入れておく。
+  // 次の話を開くと記録から出るので、待たずに読める（料金は先に訳したときの1回だけ）。1話だけ先に進む。設定でオンにしたときだけ
+  let sheetJob = null, prefetchBusy = false, prefetchFor = '';
+  const prefetchOn = () => { const c = cfg(); return !!c.prefetch && !OUT_X && !!c.key && window.top === window.self && location.host === 'ikazu23.github.io'; };
+  function prefetchKick() {
+    if (!prefetchOn() || prefetchBusy) return;
+    const d = document.documentElement.dataset, nid = d.kztlWork, eid = d.kztlEp;
+    if (!nid || !eid || prefetchFor === nid + '|' + eid) return;
+    prefetchFor = nid + '|' + eid;
+    const job = sheetJob; sheetJob = null;
+    Promise.resolve(job).catch(() => {}).then(() => {
+      const d2 = document.documentElement.dataset;
+      if (d2.kztlWork !== nid || d2.kztlEp !== eid) return; // 待っている間にほかの話を開いた
+      try { (typeof unsafeWindow !== 'undefined' ? unsafeWindow : window).postMessage('kztlNovel:' + JSON.stringify({ type: 'nextWant', v: 1, nid, eid }), location.origin); } catch { /* 渡せない */ }
+    });
+  }
+  window.addEventListener('message', e => {
+    if (e.origin !== location.origin || typeof e.data !== 'string' || !e.data.startsWith('kztlNovel:')) return;
+    let d; try { d = JSON.parse(e.data.slice(10)); } catch { return; }
+    if (!d || d.type !== 'nextEp' || !d.nid || !d.eid || typeof d.html !== 'string') return;
+    prefetchRun(d).catch(() => {}).finally(() => { prefetchBusy = false; });
+  });
+  async function prefetchRun(d) {
+    if (prefetchBusy || !prefetchOn()) return;
+    const cur = document.documentElement.dataset;
+    if (cur.kztlWork !== d.nid) return;
+    prefetchBusy = true;
+    const ov = Object.assign({}, cur, { kztlEp: d.eid, kztlEpTitle: d.title || '' });
+    // 次の話の本文を、画面の外に置いて段落を集める（読んでいる画面には出さない）
+    const box = document.createElement('div');
+    box.className = 'kztl-prefetch';
+    box.setAttribute('aria-hidden', 'true');
+    const mb = markedBody();
+    box.style.cssText = `position:fixed;left:-30000px;top:0;width:${(mb && mb.clientWidth) || innerWidth}px;opacity:0;pointer-events:none;z-index:-1;`;
+    box.innerHTML = d.html;
+    box.querySelectorAll('.page.hidden').forEach(p => p.classList.remove('hidden'));
+    box.querySelectorAll('.subpage-group').forEach(g => g.classList.add('active')); // 区切りのあとの段落も全部
+    document.body.appendChild(box);
+    try {
+      const c = cfg();
+      await prepBodies(c, [box]);
+      const els = collectParas(box).filter(el => !inNonBody(el, box) && !isUiWord(el.textContent));
+      const srcs = els.map(serialize);
+      if (!srcs.length || srcs.reduce((a, x) => a + ko(stripTags(x)), 0) < 20) return; // 訳す原文がない
+      const src = srcs.map(stripTags).join('\n\n');
+      const pm = getParaMap();
+      const tr = srcs.map(x => (pm[x] != null ? pm[x] : null));
+      const need = srcs.map((_, i) => i).filter(i => tr[i] == null);
+      if (!need.length) return; // もう訳してある
+      const chunks = makeChunks(need.map(i => srcs[i].length), chunkOf(c), false).map(g => g.map(j => need[j]));
+      const whole = chunks.length > 1 && src.length <= 30000 ? src : '';
+      const joinIdx = ids => ids.map(i => tr[i]).filter(t => t != null).map(stripTags).join('\n\n');
+      const userFor = (ref, label, ids, w) => { markOverride = ov; try { return buildUser(c, w, ref, label, ids.map(i => `[[${i + 1}]] ${srcs[i]}`).join('\n\n')); } finally { markOverride = null; } };
+      for (let k = 0; k < chunks.length; k++) {
+        if (document.documentElement.dataset.kztlWork !== d.nid) return; // ほかの本を開いたらやめる
+        const user = userFor(joinIdx(chunks.slice(0, k).flat()), '直前までの訳文の末尾', chunks[k], whole);
+        user.keepCache = chunks.length > 1;
+        let res = '';
+        try { res = await withRetry(m => llm(c, sysNum(), user, m), modelList(c), () => {}); }
+        catch (e) { if (/^(BLOCKED|CUT)/.test(e.message) && e.partial) res = e.partial; else return; } // 失敗したら先読みはやめる（開いたときに普通に訳す）
+        const m = parseNum(res);
+        for (const i of chunks[k]) if (m.has(i + 1)) tr[i] = clean(m.get(i + 1), srcs[i]);
+      }
+      // 抜けた・直したい段落は1回だけまとめて訳し直す
+      const bad = need.filter(i => tr[i] == null || needsFix(tr[i], srcs[i]));
+      if (bad.length && bad.length <= 60) {
+        const user = userFor(joinIdx(need.filter(i => !bad.includes(i)).slice(-8)), '直前までの訳文の末尾', bad, src.length <= 30000 ? src : '');
+        try {
+          const m = parseNum(await withRetry(mm => llm(c, sysNum(), user, mm), modelList(c), () => {}));
+          for (const i of bad) if (m.has(i + 1)) { const t = clean(m.get(i + 1), srcs[i]); if (t && betterTr(t, tr[i], srcs[i])) tr[i] = t; }
+        } catch { /* 直せなかった段落は、開いたときに訳す */ }
+      }
+      saveParas(srcs, tr);
+      const trText = tr.filter(t => t != null).map(stripTags).join('\n\n');
+      // 前の話の最後の訳と作品メモも、次の話のものにしておく（その次の話を訳すときの文脈）
+      markOverride = ov;
+      let job;
+      try { saveTail(tr.filter(t => t != null).join('\n')); job = updateSheet(c, src, trText); } finally { markOverride = null; }
+      await job;
+      try { ui.toast(`次の話（${(d.title || '').slice(0, 20)}）を先に訳しておきました`, 3000); } catch { /* 表示できない */ }
+    } finally {
+      box.remove();
+    }
+  }
+  // 訳し終わったら（保存済みの訳を出したときも）、イカ墨ノベルでは次の話を先に訳しておく
   async function translateInPlace(force) {
+    const r = await translateInPlace0(force);
+    try { prefetchKick(); } catch { /* 先読みできなくても、読むのはいつも通り */ }
+    return r;
+  }
+  async function translateInPlace0(force) {
     if (busy) { fixBadOnce = false; return; }
     if (OUT_X && curLang() === OUT_LANG) return ui.toast(OUT_ZH ? '此页面已经是中文' : 'This page is already in English');
     // カカオの演出ビューアのように、表示中の数文だけが文字になっている作りなら「表示中の文だけ訳す」
@@ -4268,7 +4361,7 @@ ${body}</main></body></html>`;
 
     // 段落ごとの記録にある段落は、そのまま使う（料金なし）
     const pm = force ? {} : getParaMap();
-    const tr = srcs.map(x => (pm[x] != null ? pm[x] : null));
+    const tr = srcs.map(x => (pm[x] != null ? replFix(pm[x]) : null));
     const need = srcs.map((_, i) => i).filter(i => tr[i] == null);
     if (!need.length) {
       applyTr(els, tr);
@@ -4347,7 +4440,7 @@ ${body}</main></body></html>`;
       GM_setValue(key, tr);
       saveParas(srcs, tr);
       saveTail(tr.filter(t => t != null).join('\n'));
-      updateSheet(c, src, tr.filter(t => t != null).map(stripTags).join('\n\n'));
+      sheetJob = updateSheet(c, src, tr.filter(t => t != null).map(stripTags).join('\n\n'));
       const msgs = [];
       if (blockedSet.size) msgs.push(`${blockedSet.size}段落はブロックされ原文のまま`);
       markBad(els, tr, srcs);
@@ -4794,6 +4887,7 @@ ${body}</main></body></html>`;
           <label class="check"><input type="checkbox" name="adult"> 成人向け表現のブロックを外す（Geminiのみ）</label>
           <label>ベースURL（OpenAI互換のみ） <input name="baseUrl"></label>
           <label>PLaMoのアドレス（PLaMoのみ。空欄なら http://127.0.0.1:8080） <input name="plamoUrl" placeholder="http://127.0.0.1:8080"></label>
+          <label class="check"><input type="checkbox" name="prefetch"> イカ墨ノベルで、次の話を先に訳しておく（取り込んだ原文の本。今の話を訳し終えたら裏で1話だけ。開いたときに待たない）</label>
           <label class="check"><input type="checkbox" name="quickStart"> 冒頭を先に表示する（オフにすると1話を1回で送れて安くなるが、表示まで待つ）</label>
           <label>同時に送る数（1で順番に。多いほど速いが回数制限に当たりやすい） <input name="parallel" type="number" min="1" max="6"></label>
           <label>1回に送る文字数 <input name="chunk" type="number" min="1000" step="500"></label>
@@ -4930,6 +5024,7 @@ ${body}</main></body></html>`;
       f('gistToken').value = c.gistToken || ''; f('autoBackup').checked = c.autoBackup !== false;
       f('autoSheet').checked = !!c.autoSheet;
       f('quickStart').checked = c.quickStart !== false;
+      f('prefetch').checked = !!c.prefetch;
       f('sheet').value = sheetLoaded = getSheet();
       f('glossWork').value = glossLoaded = getWorkGloss();
       f('replWork').value = replLoaded = String(GM_getValue(replKey(), '') || '');
@@ -5165,7 +5260,7 @@ ${body}</main></body></html>`;
           keys: draft.keys, models: draft.models, fallbacks: draft.fallbacks, sheetModels: draft.sheetModels,
           baseUrl: f('baseUrl').value.trim(), plamoUrl: f('plamoUrl').value.trim(), chunk: Math.max(1000, +f('chunk').value || DEF.chunk),
           parallel: Math.min(6, Math.max(1, +f('parallel').value || DEF.parallel)),
-          glossary: f('glossary').value, repl: f('repl').value, instructions: f('instructions').value, instructionsZh: f('instructionsZh').value, zhNames: ZH_NAMES[f('zhNames').value] ? f('zhNames').value : 'kanji', style: STYLES[f('style').value] ? f('style').value : 'read', think: THINK_LEVELS.includes(f('think').value) ? f('think').value : '', adult: f('adult').checked, imgChar: f('imgChar').value.trim(), jaFont: f('jaFont').checked, bili: f('bili').checked, illust: f('illust').checked, autoMode: f('autoMode').checked, outLang: f('outLang').value, autoSheet: f('autoSheet').checked, quickStart: f('quickStart').checked,
+          glossary: f('glossary').value, repl: f('repl').value, instructions: f('instructions').value, instructionsZh: f('instructionsZh').value, zhNames: ZH_NAMES[f('zhNames').value] ? f('zhNames').value : 'kanji', style: STYLES[f('style').value] ? f('style').value : 'read', think: THINK_LEVELS.includes(f('think').value) ? f('think').value : '', adult: f('adult').checked, imgChar: f('imgChar').value.trim(), jaFont: f('jaFont').checked, bili: f('bili').checked, illust: f('illust').checked, autoMode: f('autoMode').checked, outLang: f('outLang').value, autoSheet: f('autoSheet').checked, quickStart: f('quickStart').checked, prefetch: f('prefetch').checked,
         });
         resetLang();
         if (illustOn() && !wtApi && window.top === window.self) { startWT(false); setTimeout(check, 0); } else if (wtApi) wtApi.setOn();

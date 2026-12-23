@@ -17783,6 +17783,43 @@ if(typeof openKoMenu === 'function'){
 }
 /* ══════ 原文の下に入れるここまで ══════ */
 
+/* ══════ イカ墨翻訳の先読み：次の話の本文を渡す ══════ */
+// イカ墨翻訳（10.7.6〜）で「次の話を先に訳しておく」をオンにすると、今の話を訳し終えたときに nextWant（本と話のID）が届く。
+// 開いている本の、話数の順で次の話の本文を、読書画面と同じ作り（createPageElBase）で組み立てて nextEp で渡す。
+// 本のデータは書き換えない（ページは写しを使う）。画面には出さない。開いている話と違う知らせには答えない
+window.addEventListener('message', e => {
+  try{
+    if(e.origin !== location.origin || typeof e.data !== 'string' || !e.data.startsWith('kztlNovel:')) return;
+    const d = JSON.parse(e.data.slice(10));
+    if(!d || d.type !== 'nextWant' || !d.nid || !d.eid) return;
+    if(!state.novel || state.novel.id !== d.nid || state.currentEpisodeId !== d.eid) return;
+    const next = kzpfNext(state.novel, d.eid);
+    if(!next) return;
+    const html = kzpfHtml(next);
+    if(!html) return;
+    window.postMessage('kztlNovel:' + JSON.stringify({ type: 'nextEp', v: 1, nid: d.nid, eid: next.id, from: d.eid, title: next.title || '', html }), location.origin);
+  }catch(err){ console.warn('kz prefetch', err); }
+});
+// 話数の順で次の話（同じ話数なら本棚の並びの次）
+function kzpfNext(novel, eid){
+  const eps = (novel.episodes || []).map((e, i) => ({ e, i })).filter(x => x.e && !x.e.draft);
+  eps.sort((a, b) => ((a.e.number || 0) - (b.e.number || 0)) || (a.i - b.i));
+  const k = eps.findIndex(x => x.e.id === eid);
+  return k >= 0 && k + 1 < eps.length ? eps[k + 1].e : null;
+}
+// 読書画面と同じ作りで本文を組み立てる（写しのページで。空のまとまりに段落を足す処理が本のデータに触れないように）
+function kzpfHtml(ep){
+  let pages;
+  try{ pages = JSON.parse(JSON.stringify(ep.pages || [])); }catch(_){ return ''; }
+  if(!pages.length) return '';
+  const box = document.createElement('div');
+  pages.forEach((pg, pi) => { try{ box.appendChild(createPageElBase(pi, pg)); }catch(err){ console.warn('kz prefetch page', err); } });
+  box.querySelectorAll('[id]').forEach(x => x.removeAttribute('id'));            // 読書画面の目印（editor-0 など）と重ならないように
+  box.querySelectorAll('[contenteditable]').forEach(x => x.removeAttribute('contenteditable'));
+  box.querySelectorAll('.page-hint,.pnl,button').forEach(x => x.remove());          // 本文でないもの
+  return box.innerHTML;
+}
+
 /* ══════ よく使う色（自分で選んだ色を覚える） ══════ */
 // 「テキストの色」「囲み」で「自分で選ぶ」から選んだ色を、新しい順に8色まで覚えて、色の一覧に並べる。
 // ・テキストの色と囲みの色で共通（state.settings.myColors。設定と一緒にクラウド同期される）
