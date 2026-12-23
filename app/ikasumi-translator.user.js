@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.7.7
+// @version      10.7.8
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -4200,7 +4200,7 @@ ${body}</main></body></html>`;
   // 今の話を訳し終えて、作品メモの書き直しも終わったら、ノベルに次の話の本文をもらって裏で訳し、段落ごとの記録（para:作品）に入れておく。
   // 次の話を開くと記録から出るので、待たずに読める（料金は先に訳したときの1回だけ）。1話だけ先に進む。設定でオンにしたときだけ
   let sheetJob = null, prefetchBusy = false, prefetchFor = '';
-  const prefetchOn = () => { const c = cfg(); return !!c.prefetch && !OUT_X && !!c.key && window.top === window.self && location.host === 'ikazu23.github.io'; };
+  const prefetchOn = () => false; // 次の話の先読みはやめた（設定もなし）
   function prefetchKick() {
     if (!prefetchOn() || prefetchBusy) return;
     const d = document.documentElement.dataset, nid = d.kztlWork, eid = d.kztlEp;
@@ -4894,7 +4894,6 @@ ${body}</main></body></html>`;
           <label class="check"><input type="checkbox" name="adult"> 成人向け表現のブロックを外す（Geminiのみ）</label>
           <label>ベースURL（OpenAI互換のみ） <input name="baseUrl"></label>
           <label>PLaMoのアドレス（PLaMoのみ。空欄なら http://127.0.0.1:8080） <input name="plamoUrl" placeholder="http://127.0.0.1:8080"></label>
-          <label class="check"><input type="checkbox" name="prefetch"> イカ墨ノベルで、次の話を先に訳しておく（取り込んだ原文の本。今の話を訳し終えたら裏で1話だけ。開いたときに待たない）</label>
           <label class="check"><input type="checkbox" name="quickStart"> 冒頭を先に表示する（オフにすると1話を1回で送れて安くなるが、表示まで待つ）</label>
           <label>同時に送る数（1で順番に。多いほど速いが回数制限に当たりやすい） <input name="parallel" type="number" min="1" max="6"></label>
           <label>1回に送る文字数 <input name="chunk" type="number" min="1000" step="500"></label>
@@ -5031,7 +5030,6 @@ ${body}</main></body></html>`;
       f('gistToken').value = c.gistToken || ''; f('autoBackup').checked = c.autoBackup !== false;
       f('autoSheet').checked = !!c.autoSheet;
       f('quickStart').checked = c.quickStart !== false;
-      f('prefetch').checked = !!c.prefetch;
       f('sheet').value = sheetLoaded = getSheet();
       f('glossWork').value = glossLoaded = getWorkGloss();
       f('replWork').value = replLoaded = String(GM_getValue(replKey(), '') || '');
@@ -5267,7 +5265,7 @@ ${body}</main></body></html>`;
           keys: draft.keys, models: draft.models, fallbacks: draft.fallbacks, sheetModels: draft.sheetModels,
           baseUrl: f('baseUrl').value.trim(), plamoUrl: f('plamoUrl').value.trim(), chunk: Math.max(1000, +f('chunk').value || DEF.chunk),
           parallel: Math.min(6, Math.max(1, +f('parallel').value || DEF.parallel)),
-          glossary: f('glossary').value, repl: f('repl').value, instructions: f('instructions').value, instructionsZh: f('instructionsZh').value, zhNames: ZH_NAMES[f('zhNames').value] ? f('zhNames').value : 'kanji', style: STYLES[f('style').value] ? f('style').value : 'read', think: THINK_LEVELS.includes(f('think').value) ? f('think').value : '', adult: f('adult').checked, imgChar: f('imgChar').value.trim(), jaFont: f('jaFont').checked, bili: f('bili').checked, illust: f('illust').checked, autoMode: f('autoMode').checked, outLang: f('outLang').value, autoSheet: f('autoSheet').checked, quickStart: f('quickStart').checked, prefetch: f('prefetch').checked,
+          glossary: f('glossary').value, repl: f('repl').value, instructions: f('instructions').value, instructionsZh: f('instructionsZh').value, zhNames: ZH_NAMES[f('zhNames').value] ? f('zhNames').value : 'kanji', style: STYLES[f('style').value] ? f('style').value : 'read', think: THINK_LEVELS.includes(f('think').value) ? f('think').value : '', adult: f('adult').checked, imgChar: f('imgChar').value.trim(), jaFont: f('jaFont').checked, bili: f('bili').checked, illust: f('illust').checked, autoMode: f('autoMode').checked, outLang: f('outLang').value, autoSheet: f('autoSheet').checked, quickStart: f('quickStart').checked,
         });
         resetLang();
         if (illustOn() && !wtApi && window.top === window.self) { startWT(false); setTimeout(check, 0); } else if (wtApi) wtApi.setOn();
