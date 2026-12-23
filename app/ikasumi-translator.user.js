@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.7.6
+// @version      10.7.7
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -574,6 +574,10 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   const resetLang = () => { langCache.at = 0; langSticky.clear(); };
   let langCache = { at: 0, id: '', lang: 'ko' };
   function curLang() {
+    // 次の話の先読み中（目印を次の話にしている間）は、今の画面の言語を使う
+    // （画面には訳した今の話が出ているので、次の話の言語として判定すると漢字の多い日本語を中国語と間違える）
+    let ovr = null; try { ovr = markOverride; } catch { /* 準備前 */ }
+    if (ovr) { markOverride = null; try { return curLang(); } finally { markOverride = ovr; } }
     const now = Date.now();
     let id = '';
     try { id = pageId(); } catch { /* 準備前 */ }
@@ -865,9 +869,12 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       if (role && /navigation|button|banner|complementary|contentinfo|dialog|form|search/.test(role)) return true;
       const idc = (e.id || '') + ' ' + (typeof e.className === 'string' ? e.className : '');
       if (idc.trim() && NON_BODY.test(idc) && !BODY_OK.test(idc)) return true;
+      // イカ墨ノベルの「84 / 1068話」（話の番号）・ページの案内は本文ではない
+      if (e.classList && KZN_UI.some(c => e.classList.contains(c)) && onKzNovel()) return true;
     }
     return false;
   }
+  const KZN_UI = ['pnl', 'page-hint', 'ux-cont-ep'];
   // 本文の段落がいちばん集まっている入れ物を選ぶ（コメント欄やおすすめ欄に韓国語が多くても引きずられない）
   function bestContainer(root) {
     const paras = collectParas(root).filter(p => !inNonBody(p, root) && !isUiWord(p.textContent));
