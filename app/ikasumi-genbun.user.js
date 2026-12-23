@@ -2,7 +2,7 @@
 // @name         イカ墨原文
 // @namespace    kazu-novel-src
 // @author       イカ墨
-// @version      1.6.5
+// @version      1.6.6
 // @description  韓国語・中国語・英語の小説の原文を、段落・空行・装飾ごと取り出す（自力翻訳用）
 // @match        *://*/*
 // @exclude      *://accounts.google.com/*
@@ -587,24 +587,36 @@
     return mergeScene(ep.scenes, ep.layouts, keep.map(x => x[0]), keep.map(x => x[1]));
   }
   // 今見えている本文の行（原文のない「＊＊＊」「……！」なども）をページの順番どおりに
+  // 段落の前にある空の段落（空行）の数。カカオのビューアのように、ページをめくる作りで画面の位置から空行を数えられないときに使う（イカ墨翻訳と同じ考え方）
+  const sceneEmpty = new WeakMap();
   function sceneBlocks() {
     const out = [];
     const isBlock = e => { const d = getComputedStyle(e).display; return d !== 'none' && d !== 'contents' && !d.startsWith('inline'); };
     for (const root of deepRoots()) {
       const kor = new Set(collectParas(root));
       const list = [];
+      let empty = 0;
+      const add = e => { sceneEmpty.set(e, empty); empty = 0; list.push(e); };
       for (const e of root.querySelectorAll('*')) {
         if (e.closest(HOSTS)) continue;
-        if (kor.has(e)) { list.push(e); continue; }
-        if (e.tagName === 'IMG') { if (isIllust(e) && ![...kor].some(k => k.contains(e))) list.push(e); continue; }
+        if (kor.has(e)) { add(e); continue; }
+        if (e.tagName === 'IMG') { if (isIllust(e) && ![...kor].some(k => k.contains(e))) add(e); continue; }
         if (!isBlock(e) || [...kor].some(k => k.contains(e) || e.contains(k))) continue;
         if ([...e.children].some(ch => isBlock(ch) && (ch.textContent || '').trim())) continue;
         const t = (e.textContent || '').replace(/\u00a0/g, ' ').trim();
-        if (!t || /^\d+\s*\/\s*\d+$/.test(t) || /^\d+(\.\d+)?\s*%$/.test(t)) continue;
+        // 中身のない段落（<p><br></p> など）は空行として数える。中に段落を持つ入れ物や画像の枠は数えない
+        if (!t) { if (list.length && !e.querySelector('img') && ![...e.children].some(ch => isBlock(ch))) empty++; continue; }
+        if (/^\d+\s*\/\s*\d+$/.test(t) || /^\d+(\.\d+)?\s*%$/.test(t)) continue;
         if (!isReadable(e, true)) continue;
-        list.push(e);
+        add(e);
       }
-      out.push(...list.filter(e => (e.tagName === 'IMG' || !isUiText(e)) && isOnScreen(e)));
+      // 外した段落（メニューなど）の前の空行は、次の段落に回す
+      let carry = 0;
+      for (const e of list) {
+        const keep = (e.tagName === 'IMG' || !isUiText(e)) && isOnScreen(e);
+        if (keep) { sceneEmpty.set(e, (sceneEmpty.get(e) || 0) + carry); carry = 0; out.push(e); }
+        else carry += sceneEmpty.get(e) || 0;
+      }
     }
     return out;
   }
@@ -961,7 +973,7 @@ ${body}</main></body></html>`;
     const sig = items.map(x => x.t).join('\u0001');
     if (sig === lastSig) return;
     lastSig = sig;
-    const bl = gapBlanks(items.map(x => x.el));
+    const bl = gapBlanks(items.map(x => x.el), items.map(x => Math.min(10, sceneEmpty.get(x.el) || 0)));
     const ep = loadEp();
     const els = items.map(x => x.el);
     recordScene(ep, items.map(x => x.t), items.map((x, k) => lineLay(x.el, bl[k], x.t, els)));
