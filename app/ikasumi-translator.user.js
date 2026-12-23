@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.7.4
+// @version      10.7.5
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -497,7 +497,7 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   let backupDirty = false, backupTimer = 0;
   // ドライブ同期の「変わった印」：同期するデータ（訳・メモ・設定など）が変わったときだけ付ける。
   // アプリに戻るたびに全部を読み直して比べると重いので、印がなければ（向こうも変わっていなければ）同期しない
-  const SYNC_MARK_RE = /^(cfg$|cache2?:|live:|para:|sheet:|gloss:|tail:|ilmark:|ezc_(c|p|w|a|h|e|t):)/;
+  const SYNC_MARK_RE = /^(cfg$|cache2?:|live:|para:|sheet:|gloss:|repl:|tail:|ilmark:|ezc_(c|p|w|a|h|e|t):)/;
   const markSync = k => {
     if (!SYNC_MARK_RE.test(String(k))) return;
     try { KZ_SET('kzsync:dirty', Date.now()); } catch { /* 印を付けられなくても、同期は前と同じように動く */ }
@@ -506,7 +506,7 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   const GM_setValue = (k, v) => {
     KZ_SET(k, v);
     markSync(k);
-    if (/^(cache2?:|live:|para:|sheet:|gloss:|tail:|ep:)/.test(k)) { backupDirty = true; scheduleBackup(); }
+    if (/^(cache2?:|live:|para:|sheet:|gloss:|repl:|tail:|ep:)/.test(k)) { backupDirty = true; scheduleBackup(); }
     // ノベルへ渡すものの「変わった印」（ノベルを開くたびに全部を読み直さないように、変わった分だけ調べる）
     if (k.startsWith('ep:') || k.startsWith('live:')) {
       try { const dk = k.startsWith('ep:') ? 'epdirty' : 'livedirty'; const d = GM_getValue(dk, {}) || {}; if (!d[k]) { d[k] = 1; KZ_SET(dk, d); } } catch { /* 印を付けられなくても、1日1回は全部調べる */ }
@@ -1710,6 +1710,45 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   // この作品だけの用語集（作品メモと同じ作品の決め方。自動では書き換えない・消えない）
   const glossKey = () => 'gloss:' + workKey();
   const getWorkGloss = () => { try { return String(GM_getValue(glossKey(), '') || ''); } catch { return ''; } };
+  // ---------- 訳の置き換え（AIを使わない直し） ----------
+  // 1行に「間違い→正しい」。保存済みの訳を表示するとき・イカ墨ノベルへ渡すときに、その作品の訳の中を置き換える（保存した訳そのものは書き換えない）。
+  // 全作品共通（設定の repl）と、作品ごと（repl:作品）。用語集の訳語を変えたときは、古い訳語→新しい訳語を自動で足す
+  const replKey = (wk = workKey()) => 'repl:' + wk;
+  const replPairs = txt => String(txt || '').split('\n').map(l => l.trim().match(/^(.+?)\s*(?:→|⇒|->)\s*(.*)$/)).filter(m => m && m[1].trim())
+    .map(m => [m[1].trim(), m[2].trim()]);
+  let replCache = { key: null, pairs: [] };
+  function replFor(wk) {
+    let raw = '';
+    try { raw = String((GM_getValue('cfg', {}) || {}).repl || '') + '\n' + String(GM_getValue(replKey(wk), '') || ''); } catch { return []; }
+    if (replCache.key !== wk + '\u0000' + raw) replCache = { key: wk + '\u0000' + raw, pairs: replPairs(raw) };
+    return replCache.pairs;
+  }
+  // 文字の部分だけ置き換える（<b> などの目印の中は触らない）。正しい語が間違いの語を含むとき（ウシン→ウシングループ）は、もう正しい所を二重にしない
+  function replText(t, pairs) {
+    if (t == null || !pairs.length) return t;
+    const one = (x, [a, b]) => (b.includes(a) ? x.split(b).map(seg => seg.split(a).join(b)).join(b) : x.split(a).join(b));
+    return String(t).split(/(<[^>]*>)/).map(seg => (seg.startsWith('<') ? seg : pairs.reduce(one, seg))).join('');
+  }
+  const replFix = (t, wk) => { try { return replText(t, replFor(wk || workKey())); } catch { return t; } };
+  // 置き換えを変えたときの印（ノベルへ渡す訳を、置き換えたあとの訳で送り直すため）
+  const replBump = () => { try { GM_setValue('replv', Date.now()); } catch { /* 次の全部の見直しで送る */ } };
+  // 用語集の書き換えから「古い訳語→新しい訳語」を見つける
+  function glossDiff(oldTxt, newTxt) {
+    const map = t => new Map(String(t || '').split('\n').map(l => l.trim().match(/^([^=＝]+?)\s*[=＝]\s*(.+)$/)).filter(Boolean).map(m => [m[1].trim(), m[2].trim()]));
+    const a = map(oldTxt), b = map(newTxt), out = [];
+    for (const [k, v] of b) { const o = a.get(k); if (o && o !== v && o.length >= 2) out.push([o, v]); }
+    return out;
+  }
+  // 置き換えの欄に足す（同じ「間違い」がもうあれば、正しい方を新しくする）
+  function replAdd(txt, add) {
+    const lines = String(txt || '').split('\n').filter(l => l.trim());
+    for (const [a, b] of add) {
+      const i = lines.findIndex(l => { const m = replPairs(l)[0]; return m && m[0] === a; });
+      const ln = a + '→' + b;
+      if (i >= 0) lines[i] = ln; else lines.push(ln);
+    }
+    return lines.join('\n');
+  }
   // 送る用語集：この作品の用語集＋全作品共通の用語集のうち、訳す文に出てくる語だけ（同じ語は作品の方を使う）
   function glossFor(c, text) {
     const t = String(text || '');
@@ -2618,7 +2657,7 @@ ${bodyHtml}
       const rest = parts.slice(1).join(' → ');
       if (ko(rest) < ko(parts[0]) / 2) t = rest.trim();
     }
-    return sameBox(t, src);
+    return sameBox(replFix(t), src);
   }
   // 伏せ字の記号を原文にそろえる：原文が1種類（■だけ等）なのに訳で別の記号（□）になっていたら、原文の記号に置き換える
   function sameBox(t, src) {
@@ -4324,7 +4363,7 @@ ${body}</main></body></html>`;
   }
 
   // ---------- 訳の記録の書き出し・読み込み（ほかの端末へ移す） ----------
-  const DATA_PREFIX = /^(cache2?:|live:|para:|sheet:|gloss:|tail:|sel:|pos:|force:|ep:)/;
+  const DATA_PREFIX = /^(cache2?:|live:|para:|sheet:|gloss:|repl:|tail:|sel:|pos:|force:|ep:)/;
   function backupJson(remote) {
     const data = {};
     for (const k of GM_listValues()) if (DATA_PREFIX.test(k)) data[k] = GM_getValue(k);
@@ -4472,7 +4511,7 @@ ${body}</main></body></html>`;
   // 同期するもの：訳の記録（cache・para・live）・作品メモ（sheet）・前の話の続き（tail）・挿絵ありの印（ilmark）・
   //   まんが（WT）の記録（ezc_*）・設定（APIキー・GitHubの鍵は入れない）。訳した話をノベルに送る記録（ep:）や、ボタンの位置などは入れない。
   // 前回の同期のときの中身の印（kzsync:h）と比べて、こっちで変わった・向こうで変わった・消した を見分ける（両方で変わったら合わせる）
-  const SYNC_RE = /^(cache2?:|live:|para:|sheet:|gloss:|tail:|ilmark:|ezc_(c|p|w|a|h|e|t):)/;
+  const SYNC_RE = /^(cache2?:|live:|para:|sheet:|gloss:|repl:|tail:|ilmark:|ezc_(c|p|w|a|h|e|t):)/;
   const SECRET_CFG = ['keys', 'key', 'gistToken', 'gistId'];
   const cfgForSync = () => { const c = Object.assign({}, GM_getValue('cfg', {}) || {}); SECRET_CFG.forEach(k => delete c[k]); return c; };
   const syncHash = v => hash(JSON.stringify(v));
@@ -4761,6 +4800,8 @@ ${body}</main></body></html>`;
           <div class="sec">用語・作品メモ</div>
           <label>用語集・全作品共通（1行に「原語=訳語」。その話に出てくる語だけ送る） <textarea name="glossary" placeholder="例：&#10;도깨비=トッケビ"></textarea></label>
           <label><span class="gloss-title">この作品の用語集</span>（1行に「原語=訳語」。自動では消えない。その話に出てくる語だけ送る） <textarea name="glossWork" placeholder="例：&#10;김독자=キム・ドクジャ&#10;배후성=後見星"></textarea></label>
+          <label><span class="repl-title">この作品の訳の置き換え</span>（AIを使わずに直す。1行に「間違い→正しい」。保存済みの訳にも効く。用語集の訳語を変えると、古い訳語→新しい訳語が自動で入る） <textarea name="replWork" placeholder="例：&#10;安トロゾル→アントロゾル&#10;チャ課長→チャ・プロ"></textarea></label>
+          <label>訳の置き換え・全作品共通 <textarea name="repl" placeholder="例：&#10;化粧室→トイレ"></textarea></label>
           <label class="check"><input type="checkbox" name="autoSheet"> 作品メモを自動で作る（人物・一人称・口調を話をまたいで統一）</label>
           <label>作品メモの更新に使うモデル（空欄で既定。ClaudeはHaikuで安く） <input name="sheetModel"></label>
           <label><span class="sheet-title">この作品のメモ</span>（自動更新・手で直してもOK。作品のページで開いたときに表示） <textarea name="sheet"></textarea></label>
@@ -4865,7 +4906,7 @@ ${body}</main></body></html>`;
       draft.fallbacks[curProv] = f('fallback').value.trim();
       draft.sheetModels[curProv] = f('sheetModel').value.trim();
     };
-    let sheetLoaded = '', glossLoaded = '';
+    let sheetLoaded = '', glossLoaded = '', replLoaded = '';
     function settings(show, tab) {
       if (!show && !form.hidden && typeof applyMode === 'function') { try { applyMode(curTab); } catch { /* 切り替えに失敗しても画面は戻す */ } } // 閉じたときのタブでモードを決める
       form.hidden = !show; text.hidden = show;
@@ -4891,6 +4932,9 @@ ${body}</main></body></html>`;
       f('quickStart').checked = c.quickStart !== false;
       f('sheet').value = sheetLoaded = getSheet();
       f('glossWork').value = glossLoaded = getWorkGloss();
+      f('replWork').value = replLoaded = String(GM_getValue(replKey(), '') || '');
+      f('repl').value = c.repl || '';
+      $('.repl-title').textContent = trUI(`この作品の訳の置き換え【${workName().slice(0, 30) || workKey()}】`);
       $('.gloss-title').textContent = trUI(`この作品の用語集【${workName().slice(0, 30) || workKey()}】`);
       {
         const fixedLen = String(sheetLoaded || '').split('\n').filter(l => sheetMark(l)).join('\n').length;
@@ -5108,13 +5152,20 @@ ${body}</main></body></html>`;
       if (a === 'save') {
         stash();
         const prev = GM_getValue('cfg', {});
+        // 用語集の訳語を変えたら、古い訳語→新しい訳語を置き換えに足す（保存済みの訳も、AIを使わずに直る）
+        const replG = replAdd(f('repl').value, glossDiff(prev.glossary || '', f('glossary').value));
+        if (replG !== f('repl').value) f('repl').value = replG;
+        if (f('glossWork').value !== glossLoaded) {
+          const add = glossDiff(glossLoaded, f('glossWork').value);
+          if (add.length) f('replWork').value = replAdd(f('replWork').value, add);
+        }
         KZ_SET('cfg', {
           gistId: prev.gistId || '', gistToken: f('gistToken').value.trim(), autoBackup: f('autoBackup').checked,
           mode: f('mode').value, provider: f('provider').value, lang: f('lang').value,
           keys: draft.keys, models: draft.models, fallbacks: draft.fallbacks, sheetModels: draft.sheetModels,
           baseUrl: f('baseUrl').value.trim(), plamoUrl: f('plamoUrl').value.trim(), chunk: Math.max(1000, +f('chunk').value || DEF.chunk),
           parallel: Math.min(6, Math.max(1, +f('parallel').value || DEF.parallel)),
-          glossary: f('glossary').value, instructions: f('instructions').value, instructionsZh: f('instructionsZh').value, zhNames: ZH_NAMES[f('zhNames').value] ? f('zhNames').value : 'kanji', style: STYLES[f('style').value] ? f('style').value : 'read', think: THINK_LEVELS.includes(f('think').value) ? f('think').value : '', adult: f('adult').checked, imgChar: f('imgChar').value.trim(), jaFont: f('jaFont').checked, bili: f('bili').checked, illust: f('illust').checked, autoMode: f('autoMode').checked, outLang: f('outLang').value, autoSheet: f('autoSheet').checked, quickStart: f('quickStart').checked,
+          glossary: f('glossary').value, repl: f('repl').value, instructions: f('instructions').value, instructionsZh: f('instructionsZh').value, zhNames: ZH_NAMES[f('zhNames').value] ? f('zhNames').value : 'kanji', style: STYLES[f('style').value] ? f('style').value : 'read', think: THINK_LEVELS.includes(f('think').value) ? f('think').value : '', adult: f('adult').checked, imgChar: f('imgChar').value.trim(), jaFont: f('jaFont').checked, bili: f('bili').checked, illust: f('illust').checked, autoMode: f('autoMode').checked, outLang: f('outLang').value, autoSheet: f('autoSheet').checked, quickStart: f('quickStart').checked,
         });
         resetLang();
         if (illustOn() && !wtApi && window.top === window.self) { startWT(false); setTimeout(check, 0); } else if (wtApi) wtApi.setOn();
@@ -5127,6 +5178,16 @@ ${body}</main></body></html>`;
           if (f('glossWork').value.trim()) GM_setValue(glossKey(), f('glossWork').value.trim());
           else GM_deleteValue(glossKey());
           glossLoaded = f('glossWork').value;
+        }
+        if (f('replWork').value !== replLoaded || (f('repl').value || '') !== (prev.repl || '')) {
+          if (f('replWork').value !== replLoaded) {
+            if (f('replWork').value.trim()) GM_setValue(replKey(), f('replWork').value.trim());
+            else GM_deleteValue(replKey());
+            replLoaded = f('replWork').value;
+          }
+          replBump();
+          // 今表示している訳にもすぐ効かせる
+          try { if (copyCtx && copyCtx.els && copyCtx.tr) { const t2 = copyCtx.tr.map(t => replFix(t)); copyCtx.tr = t2; applyTr(copyCtx.els, t2); } } catch { /* 次に開いたときに効く */ }
         }
         settings(false); st.textContent = trUI('設定を保存しました');
         // 表示・翻訳の言語を変えたとき：WTの訳す言語も合わせて、ページを読み直す（画面の文字を切り替えるため）
@@ -5520,7 +5581,14 @@ ${body}</main></body></html>`;
       // 控えの目録（話ごとの指紋など）。ノベルを開くたびに全部の控えを読み直すと重いので、変わった控えだけ読み直す。
       // 1日1回・「送り直す」のときは、念のため全部を読み直す
       const qd = wk => /^qidian:/.test(wk || '');
-      const entryOf = (k, v) => {
+      // 訳の置き換え（AIを使わない直し）をした訳で送る・見比べる
+      const replData = (wk, data) => {
+        const pairs = replFor(wk);
+        if (!pairs.length || !data || !Array.isArray(data.paras)) return data;
+        return Object.assign({}, data, { paras: data.paras.map(x => (x && !x.blank ? Object.assign({}, x, x.html != null ? { html: replText(x.html, pairs) } : {}, x.text != null ? { text: replText(x.text, pairs) } : {}) : x)) });
+      };
+      const entryOf = (k, v0) => {
+        const v = v0 && v0.data && v0.wk ? Object.assign({}, v0, { data: replData(v0.wk, v0.data) }) : v0;
         const pg = k.slice(3).replace(/@[^@]*$/, '');
         if (v && v.slim) return { pg, at: v.at || 0, slim: 1 };
         if (!v || !v.data || !Array.isArray(v.data.paras) || !v.wk) return null;
@@ -5532,9 +5600,10 @@ ${body}</main></body></html>`;
       };
       let idx = GM_getValue('epidx', null);
       const dirtyNow = GM_getValue('epdirty', {}) || {};
-      const fullScan = !idx || !idx.e || Date.now() - (idx.at || 0) > 24 * 3600 * 1000 || !!force;
+      const rv = GM_getValue('replv', 0) || 0;
+      const fullScan = !idx || !idx.e || Date.now() - (idx.at || 0) > 24 * 3600 * 1000 || !!force || (idx.rv || 0) !== rv;
       if (fullScan) {
-        idx = { at: Date.now(), e: {} };
+        idx = { at: Date.now(), e: {}, rv };
         for (const k of GM_listValues()) {
           if (!k.startsWith('ep:')) continue;
           const en = entryOf(k, GM_getValue(k, null));
@@ -5582,7 +5651,7 @@ ${body}</main></body></html>`;
         // 送る話だけ、控えの中身を読む
         const full = GM_getValue(v.key, null);
         if (!full || !full.data || full.slim) continue;
-        eps.push({ key: v.page, wk: full.wk, work: full.work, title: full.title, num: full.num, n: full.n || 0, h, sig, at: full.at, data: full.data, ...(forceP.has(v.page) ? { pick: 1 } : {}) });
+        eps.push({ key: v.page, wk: full.wk, work: full.work, title: full.title, num: full.num, n: full.n || 0, h, sig, at: full.at, data: replData(full.wk, full.data), ...(forceP.has(v.page) ? { pick: 1 } : {}) });
       }
       // 軽くする：話の名前・番号・文の数だけ残す（訳の表示・原文の下の訳には使っていないので、そちらはそのまま）
       for (const v of slim) {
@@ -5621,12 +5690,15 @@ ${body}</main></body></html>`;
           works.get(m[1]).add(pg);
         }
         const plain = t => noWm(stripTags(String(t == null ? '' : t))).replace(/\s+/g, ' ').trim();
+        // 訳の置き換え（AIを使わない直し）を変えたら、全部の訳をもう一度渡す
+        const rv = GM_getValue('replv', 0) || 0, rvChanged = (GM_getValue('trsentRv', 0) || 0) !== rv;
+        const pageWk = new Map(); for (const [wk, pgs] of works) for (const pg of pgs) pageWk.set(pg, wk);
         const cur = (() => { try { return prov(); } catch { return ''; } })();
         // いま使っているエンジンの訳をあとに（同じ原文なら、あとの訳が使われる）
         const ordered = keys.slice().sort((a, b) => (a.endsWith('@' + cur) ? 1 : 0) - (b.endsWith('@' + cur) ? 1 : 0));
         const liveDirty = GM_getValue('livedirty', {}) || {};
         const pairs = [], marks = [];
-        const push = (s, t) => { const ps = plain(s), pt = plain(t); if (ps && pt && ps !== pt) pairs.push([ps, pt]); };
+        const push = (s, t, wk) => { const ps = plain(s), pt = plain(wk ? replText(t, replFor(wk)) : t); if (ps && pt && ps !== pt) pairs.push([ps, pt]); };
         for (const k of ordered) {
           let m = k.match(/^para:(.+?)(?:@([^@#]+))?$/);
           if (m && works.has(m[1])) {
@@ -5635,30 +5707,31 @@ ${body}</main></body></html>`;
             const before = new Set(GM_getValue(pagesK, []) || []);
             const now = works.get(m[1]);
             const grown = [...now].some(pg => !before.has(pg));
-            const full = !GM_getValue(sentK, false) || grown;
+            const full = !GM_getValue(sentK, false) || grown || rvChanged;
             const dirty = full ? null : Object.keys(GM_getValue(dirtyK, {}) || {});
             if (dirty && !dirty.length) continue; // 渡していない訳がない：作品の訳（大きい）は読まない
             const map = GM_getValue(k, null);
             if (!map || typeof map !== 'object') continue;
             const srcs = full ? Object.keys(map) : dirty;
-            srcs.forEach(src => { if (map[src] != null) push(src, map[src]); });
+            srcs.forEach(src => { if (map[src] != null) push(src, map[src], m[1]); });
             marks.push(() => { GM_setValue(sentK, true); GM_deleteValue(dirtyK); GM_setValue(pagesK, [...new Set([...before, ...now])]); });
             continue;
           }
           m = k.match(/^live:(.+?)(?:@([^@#]+))?$/);
           if (m && pages.has(m[1])) {
             // 前に渡してから変わっていない話の訳は読まない（変わったら印が付く）
-            if (GM_getValue('trsentL:' + k, '') && !liveDirty[k]) continue;
+            if (GM_getValue('trsentL:' + k, '') && !liveDirty[k] && !rvChanged) continue;
             const v = GM_getValue(k, null);
             if (!v || !v.map || typeof v.map !== 'object') continue;
-            const h = hashStr(JSON.stringify(v.map)), sentK = 'trsentL:' + k;
+            const h = hashStr(JSON.stringify(v.map) + '|' + rv), sentK = 'trsentL:' + k;
             if (GM_getValue(sentK, '') === h) continue;
-            Object.entries(v.map).forEach(([src, t]) => push(src, t));
+            Object.entries(v.map).forEach(([src, t]) => push(src, t, pageWk.get(m[1])));
             marks.push(() => GM_setValue(sentK, h));
           }
         }
         for (let i = 0; i < pairs.length; i += 2000) post({ type: 'trpairs', v: 1, pairs: pairs.slice(i, i + 2000), last: i + 2000 >= pairs.length });
         marks.forEach(f => f());
+        if (rvChanged) GM_setValue('trsentRv', rv);
         // 読み直した話の訳の印を消す
         try { const d2 = GM_getValue('livedirty', {}) || {}; let ch = false; for (const k of Object.keys(liveDirty)) if (d2[k]) { delete d2[k]; ch = true; } if (ch) KZ_SET('livedirty', d2); } catch { /* 次に読み直すだけ */ }
       } catch (_) { /* 渡せなくても、ほかはいつも通り */ }

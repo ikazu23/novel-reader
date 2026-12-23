@@ -2,7 +2,7 @@
 // @name         イカ墨原文
 // @namespace    kazu-novel-src
 // @author       イカ墨
-// @version      1.6.4
+// @version      1.6.5
 // @description  韓国語・中国語・英語の小説の原文を、段落・空行・装飾ごと取り出す（自力翻訳用）
 // @match        *://*/*
 // @exclude      *://accounts.google.com/*
@@ -1003,7 +1003,29 @@ ${body}</main></body></html>`;
     return null;
   };
   const autoOn = () => !!autoSite() && GM_getValue('auto:' + location.host, true);
-  let autoSig = '', autoAt = 0, autoDone = '', autoToasted = '', recUserOff = '';
+  let autoSig = '', autoAt = 0, autoDone = '', autoToasted = '', recUserOff = '', autoTrDone = '';
+  // イカ墨翻訳が訳を表示している段落の中身を、いったん原文に戻して fn を動かし、すぐ訳に戻す（イカ墨翻訳は段落ごとに原文を data-kztl-src に覚えている）
+  function withOriginal(fn) {
+    const els = [...document.querySelectorAll('[data-kztl-tr][data-kztl-src]')];
+    // 訳のためにイカ墨翻訳が付けた日本語の字体・言語の印も、取り出すあいだは外す（原文の見た目で取り出す）
+    const saved = els.map(e => ({ h: e.innerHTML, ff: e.style.fontFamily, lang: e.getAttribute('lang') }));
+    try {
+      els.forEach(e => {
+        e.textContent = e.getAttribute('data-kztl-src') || '';
+        if (/kzja-/.test(e.style.fontFamily || '')) e.style.removeProperty('font-family');
+        if (e.getAttribute('lang') === 'ja') e.removeAttribute('lang');
+      });
+      fn();
+    } finally {
+      els.forEach((e, i) => {
+        if (!e.isConnected) return;
+        const o = saved[i];
+        e.innerHTML = o.h;
+        if (o.ff) e.style.fontFamily = o.ff; else e.style.removeProperty('font-family');
+        if (o.lang == null) e.removeAttribute('lang'); else e.setAttribute('lang', o.lang);
+      });
+    }
+  }
   function autoTick() {
     if (document.hidden || !autoOn()) return;
     if (autoSite() === 'kakao') {
@@ -1015,7 +1037,14 @@ ${body}</main></body></html>`;
       }
       return;
     }
-    if (document.querySelector('[data-kztl-tr]')) return; // 訳文を表示中は取り出さない
+    if (document.querySelector('[data-kztl-tr]')) {
+      // 訳の控えがある話は、開くとすぐ訳に置き換わる。まだ原文を取っていない話だけ、訳の下の原文で一度取り出す（前に取った原文は上書きしない）
+      if (autoTrDone !== pageId() && !GM_getValue(epKey(), null) && document.querySelector('[data-kztl-tr][data-kztl-src]')) {
+        autoTrDone = pageId();
+        try { withOriginal(() => extractAll(true, true)); } catch { /* 取れなくても、読むのはいつも通り */ }
+      }
+      return;
+    }
     const roots = findBodies();
     if (!roots.length) return;
     // 本文の読み込みが落ち着いてから取り出す（あとから読み込まれた分も、増えたらまた取り出して足す）
