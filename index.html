@@ -10393,7 +10393,7 @@ function buildReadDisplayHtml(para){
       // 元の本文を data-orig に持たせておく（万一この表示が保存されても元に戻せるように）
       const orig = ' data-orig="' + escapeHtml(para.html || escapeHtml(para.text || '')) + '"';
       if(tr) return '<span class="ko-tr-only"' + orig + '>' + escapeHtml(tr).replace(/\n/g, '<br>') + '</span>';
-      return '<span class="ko-untr"' + orig + '>' + escapeHtml(plain) + '</span>';
+      return '<span class="ko-untr"' + orig + '>' + escapeHtml(stripFuriganaText(String(para.html || '').replace(/<br\s*\/?>/gi, '\n')) || plain).replace(/\n/g, '<br>') + '</span>';
     }
   }
   const base = shouldShowFuriganaDisplay() ? buildFuriganaDisplayHtml(para) : (para.html || '');
@@ -17685,13 +17685,13 @@ if(typeof togglePanel === 'function'){
 // ・読んでいる間は本を丸ごと保存しない（目次・本棚に戻ったときと、アプリから離れたときに保存）
 // ・本ごとに「自動で入れた訳を消す」（韓国語メモのメニュー）
 const KZTP_PREFIX = 'genbun|';
-function kztpNorm(s){ return String(s || '').replace(/[​⁠-⁤﻿]/g, '').replace(/\s+/g, ' ').trim(); }
+function kztpNorm(s){ return String(s || '').replace(/[​⁠-⁤﻿]/g, '').replace(/\s+/g, ''); }  // 改行（<br>）は翻訳側では空白、こちらでは文字なしになるので、空白は無視して比べる
 function kztpBooks(){ return (state.library || []).map(n => (state.novel && n.id === state.currentNovelId) ? state.novel : n); }
 function kztpIsSrcEp(e){ return !!(e && e.kzImport && typeof e.kzImport.key === 'string' && e.kzImport.key.startsWith(KZTP_PREFIX)); }
 function kztpWant(){
   const pages = new Set();
   kztpBooks().forEach(n => (n.episodes || []).forEach(e => { if(kztpIsSrcEp(e)) pages.add(e.kzImport.key.slice(KZTP_PREFIX.length).replace(/#.*$/, '')); }));
-  return pages.size ? { pages: [...pages] } : null;
+  return pages.size ? { v: 2, pages: [...pages] } : null;
 }
 if(typeof kzHave === 'function'){
   const _kztpOrigHave = kzHave;
@@ -17716,12 +17716,21 @@ function kztpIndex(){
         if(!k) return;
         const h = koHash(plain);
         const list = idx.get(k);
-        const item = { n, eid: e.id, h };
+        const item = { n, eid: e.id, h, br: /<br/i.test(para.html || '') ? para.html : '' };
         if(list){ if(!list.some(x => x.n === n && x.h === h)) list.push(item); } else idx.set(k, [item]);
       }));
     });
   });
   return idx;
+}
+// 「[…]<br>[…]」のように改行で区切られた段落：訳の［…］の数が同じなら、同じ所で改行する
+function kztpBreaks(html, t){
+  if(!html || /\n/.test(t)) return t;
+  const segs = html.split(/(?:<br\s*\/?>\s*)+/i).map(x => stripFuriganaText(x).trim()).filter(Boolean);
+  if(segs.length < 2 || !segs.every(x => /^\[[^\]]*\]$/.test(x))) return t;
+  const g = t.match(/[\[［【][^\]］】]*[\]］】]/g) || [];
+  if(g.length !== segs.length || g.join('').replace(/\s/g, '') !== t.replace(/\s/g, '')) return t;
+  return g.join(/<br\s*\/?>\s*<br/i.test(html) ? '\n\n' : '\n');
 }
 let _kztpQueue = [], _kztpTimer = 0;
 window.addEventListener('message', e => {
@@ -17746,9 +17755,10 @@ function kztpRun(){
     pairs.forEach(p => {
       if(!Array.isArray(p) || p.length < 2) return;
       const list = idx.get(kztpNorm(p[0]));
-      const t = String(p[1] || '').trim();
-      if(!list || !t) return;
+      const t0 = String(p[1] || '').trim();
+      if(!list || !t0) return;
       list.forEach(x => {
+        const t = kztpBreaks(x.br, t0);
         const n = x.n;
         if(!n.koTr || typeof n.koTr !== 'object') n.koTr = {};
         if(!n.koTrAuto || typeof n.koTrAuto !== 'object') n.koTrAuto = {};

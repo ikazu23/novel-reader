@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.8.2
+// @version      10.8.3
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -2210,9 +2210,9 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   function boxOf(e, all) {
     try {
       let el = e;
-      for (let i = 0; i < 6 && el && el.nodeType === 1 && el !== document.body && el !== document.documentElement; i++, el = bxUp(el)) {
+      for (let i = 0; i < 10 && el && el.nodeType === 1 && el !== document.body && el !== document.documentElement; i++, el = bxUp(el)) {
         const cs = getComputedStyle(el);
-        const side = d => { const w = parseFloat(cs['border' + d + 'Width']) || 0, c = bxRgba(cs['border' + d + 'Color']); return w >= 1 && cs['border' + d + 'Style'] !== 'none' && cs['border' + d + 'Style'] !== 'hidden' && c && c[3] > 0.2 ? c : null; };
+        const side = d => { const w = parseFloat(cs['border' + d + 'Width']) || 0, c = bxRgba(cs['border' + d + 'Color']); return w >= 0.4 && cs['border' + d + 'Style'] !== 'none' && cs['border' + d + 'Style'] !== 'hidden' && c && c[3] > 0.2 ? c : null; };
         const sides = ['Top', 'Right', 'Bottom', 'Left'].map(side);
         const border = sides.every(Boolean) ? sides[0] : null;
         const bg = bxRgba(cs.backgroundColor);
@@ -2235,13 +2235,15 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
           }
         }
         if (!fill && !border) continue;
+        if (i >= 6 && !border) return null; // 遠い入れ物は、四辺の線があるときだけ
         // 本文全体の入れ物（たくさんの段落を含むもの）は囲みにしない
         let n = 0;
         for (const x of all) if (x && el.contains(x)) n++;
         const rc = el.getBoundingClientRect();
         // 画面の段落がぜんぶ入っていても、画面より小さい箱なら囲み（ページめくりで、その画面に囲みしかないとき）
         if (n > 12 || (n >= 4 && n === all.length && (rc.width >= innerWidth * 0.9 || rc.height >= innerHeight * 0.8))) return null;
-        if (rc.height > innerHeight * 1.6 || (rc.height > innerHeight * 0.8 && rc.width > innerWidth * 0.9)) return null; // 画面いっぱいの入れ物
+        // 四辺に線がある枠は、縦に長くても枠（画面の横幅いっぱいのものだけ除く）
+        if (border ? rc.height > innerHeight * 3 || (rc.height > innerHeight * 0.8 && rc.width > innerWidth * 0.98) : rc.height > innerHeight * 1.6 || (rc.height > innerHeight * 0.8 && rc.width > innerWidth * 0.9)) return null; // 画面いっぱいの入れ物
         // 囲みの中の文字の色と、囲みの内側の余白（文字の大きさに対する割合。イカ墨ノベルで同じ大きさの箱にするため）
         const extra = {};
         try {
@@ -2253,7 +2255,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
           const emb = v => Math.max(0, Math.min(3, Math.round(v / fs * 100) / 100));
           const sw = ['Top', 'Right', 'Bottom', 'Left'].map(d => {
             const w = parseFloat(cs['border' + d + 'Width']) || 0, st = cs['border' + d + 'Style'], c = bxRgba(cs['border' + d + 'Color']);
-            return w >= 1 && st !== 'none' && st !== 'hidden' && c && c[3] > 0.2 ? [emb(w), bxHex(c)] : null;
+            return w >= 0.4 && st !== 'none' && st !== 'hidden' && c && c[3] > 0.2 ? [emb(w), bxHex(c)] : null;
           });
           // 箱の上下にくっついた、文字のない色の帯（黒い棒など）も線として拾う
           const barOf = (n, top, inside) => {
@@ -3679,6 +3681,20 @@ ${bodyHtml}
 
   const elSrc = new WeakMap(); // 差し替えた要素 → 元の原文（場面の記録用）
   let curSrc = null;
+  // 改行で区切られた段落（枠の中の「[…]<br>[…]」など）：訳も同じ数に分けられるときは、同じ所で分ける。分けられなければ null
+  function splitLikeSrc(srcs, t) {
+    t = String(t || '').trim();
+    if (srcs.length < 2 || /<\/?t\d/.test(t)) return null;
+    if (srcs.every(x => /^\[[^\]]*\]$/.test(x.trim()))) {
+      const g = t.match(/[\[［【][^\]］】]*[\]］】]/g) || [];
+      return g.length === srcs.length && g.join('').replace(/\s/g, '') === t.replace(/\s/g, '') ? g : null;
+    }
+    const units = x => x.trim().match(/[^.!?…。！？]+(?:[.!?…。！？]+[”’"'」』)）\]］]*|$)/g) || [];
+    const ns = srcs.map(x => units(x).length), u = units(t);
+    if (ns.some(n => !n) || ns.reduce((a, b) => a + b, 0) !== u.length || u.join('').replace(/\s/g, '') !== t.replace(/\s/g, '')) return null;
+    let k = 0;
+    return ns.map(n => u.slice(k, k += n).join('').trim());
+  }
   function applyText(el, t, src) {
     curSrc = src || null;
     if (t == null || !el.isConnected) return;
@@ -3703,6 +3719,7 @@ ${bodyHtml}
       const textNodes = nodes.filter(n => n.nodeValue.trim());
       let parts = (segs.get(id) || []).filter(x => x.trim());
       if (id === 0 && leftover) parts = parts.concat(leftover);
+      if (id === 0 && slots.size === 1 && parts.length === 1 && textNodes.length > 1 && el.querySelector('br')) parts = splitLikeSrc(textNodes.map(n => textOrig.get(n) || n.nodeValue), parts[0]) || parts;
       textNodes.forEach((n, i) => {
         if (!textOrig.has(n)) textOrig.set(n, n.nodeValue);
         let v = i < parts.length ? parts[i] : '';
@@ -6045,7 +6062,7 @@ ${body}</main></body></html>`;
         }
         const plain = t => noWm(stripTags(String(t == null ? '' : t))).replace(/\s+/g, ' ').trim();
         // 訳の置き換え（AIを使わない直し）を変えたら、全部の訳をもう一度渡す
-        const rv = GM_getValue('replv', 0) || 0, rvChanged = (GM_getValue('trsentRv', 0) || 0) !== rv;
+        const rv = (GM_getValue('replv', 0) || 0) + (want && want.v >= 2 ? 0.5 : 0), rvChanged = (GM_getValue('trsentRv', 0) || 0) !== rv; // 0.5：改行のある段落も合わせられるノベル（v2）になったら、1回だけ全部渡し直す
         const pageWk = new Map(); for (const [wk, pgs] of works) for (const pg of pgs) pageWk.set(pg, wk);
         const cur = (() => { try { return prov(); } catch { return ''; } })();
         // いま使っているエンジンの訳をあとに（同じ原文なら、あとの訳が使われる）

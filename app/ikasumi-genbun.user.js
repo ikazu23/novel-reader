@@ -2,7 +2,7 @@
 // @name         イカ墨原文
 // @namespace    kazu-novel-src
 // @author       イカ墨
-// @version      1.6.6
+// @version      1.6.7
 // @description  韓国語・中国語・英語の小説の原文を、段落・空行・装飾ごと取り出す（自力翻訳用）
 // @match        *://*/*
 // @exclude      *://accounts.google.com/*
@@ -377,9 +377,9 @@
   function boxOf(e, all) {
     try {
       let el = e;
-      for (let i = 0; i < 6 && el && el.nodeType === 1 && el !== document.body && el !== document.documentElement; i++, el = bxUp(el)) {
+      for (let i = 0; i < 10 && el && el.nodeType === 1 && el !== document.body && el !== document.documentElement; i++, el = bxUp(el)) {
         const cs = getComputedStyle(el);
-        const side = d => { const w = parseFloat(cs['border' + d + 'Width']) || 0, c = bxRgba(cs['border' + d + 'Color']); return w >= 1 && cs['border' + d + 'Style'] !== 'none' && cs['border' + d + 'Style'] !== 'hidden' && c && c[3] > 0.2 ? c : null; };
+        const side = d => { const w = parseFloat(cs['border' + d + 'Width']) || 0, c = bxRgba(cs['border' + d + 'Color']); return w >= 0.4 && cs['border' + d + 'Style'] !== 'none' && cs['border' + d + 'Style'] !== 'hidden' && c && c[3] > 0.2 ? c : null; };
         const sides = ['Top', 'Right', 'Bottom', 'Left'].map(side);
         const border = sides.every(Boolean) ? sides[0] : null;
         const bg = bxRgba(cs.backgroundColor);
@@ -402,11 +402,13 @@
           }
         }
         if (!fill && !border) continue;
+        if (i >= 6 && !border) return null; // 遠い入れ物は、四辺の線があるときだけ
         let n = 0;
         for (const x of all) if (x && el.contains(x)) n++;
         const rc = el.getBoundingClientRect();
         if (n > 12 || (n >= 4 && n === all.length && (rc.width >= innerWidth * 0.9 || rc.height >= innerHeight * 0.8))) return null;
-        if (rc.height > innerHeight * 1.6 || (rc.height > innerHeight * 0.8 && rc.width > innerWidth * 0.9)) return null;
+        // 四辺に線がある枠は、縦に長くても枠（画面の横幅いっぱいのものだけ除く）
+        if (border ? rc.height > innerHeight * 3 || (rc.height > innerHeight * 0.8 && rc.width > innerWidth * 0.98) : rc.height > innerHeight * 1.6 || (rc.height > innerHeight * 0.8 && rc.width > innerWidth * 0.9)) return null;
         const extra = {};
         try {
           const ecs = getComputedStyle(e), tc = bxRgba(ecs.color), fs = parseFloat(ecs.fontSize) || 16;
@@ -416,7 +418,7 @@
           const emb = v => Math.max(0, Math.min(3, Math.round(v / fs * 100) / 100));
           const sw = ['Top', 'Right', 'Bottom', 'Left'].map(d => {
             const w = parseFloat(cs['border' + d + 'Width']) || 0, st = cs['border' + d + 'Style'], c = bxRgba(cs['border' + d + 'Color']);
-            return w >= 1 && st !== 'none' && st !== 'hidden' && c && c[3] > 0.2 ? [emb(w), bxHex(c)] : null;
+            return w >= 0.4 && st !== 'none' && st !== 'hidden' && c && c[3] > 0.2 ? [emb(w), bxHex(c)] : null;
           });
           // 枠の上下にくっついた、文字のない色の帯（黒い棒など）も線として拾う
           const barOf = (n, top, inside) => {
