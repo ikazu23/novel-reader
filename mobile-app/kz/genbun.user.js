@@ -2,7 +2,7 @@
 // @name         イカ墨原文
 // @namespace    kazu-novel-src
 // @author       イカ墨
-// @version      1.6.4
+// @version      1.6.7
 // @description  韓国語・中国語・英語の小説の原文を、段落・空行・装飾ごと取り出す（自力翻訳用）
 // @match        *://*/*
 // @exclude      *://accounts.google.com/*
@@ -377,9 +377,9 @@
   function boxOf(e, all) {
     try {
       let el = e;
-      for (let i = 0; i < 6 && el && el.nodeType === 1 && el !== document.body && el !== document.documentElement; i++, el = bxUp(el)) {
+      for (let i = 0; i < 10 && el && el.nodeType === 1 && el !== document.body && el !== document.documentElement; i++, el = bxUp(el)) {
         const cs = getComputedStyle(el);
-        const side = d => { const w = parseFloat(cs['border' + d + 'Width']) || 0, c = bxRgba(cs['border' + d + 'Color']); return w >= 1 && cs['border' + d + 'Style'] !== 'none' && cs['border' + d + 'Style'] !== 'hidden' && c && c[3] > 0.2 ? c : null; };
+        const side = d => { const w = parseFloat(cs['border' + d + 'Width']) || 0, c = bxRgba(cs['border' + d + 'Color']); return w >= 0.4 && cs['border' + d + 'Style'] !== 'none' && cs['border' + d + 'Style'] !== 'hidden' && c && c[3] > 0.2 ? c : null; };
         const sides = ['Top', 'Right', 'Bottom', 'Left'].map(side);
         const border = sides.every(Boolean) ? sides[0] : null;
         const bg = bxRgba(cs.backgroundColor);
@@ -402,11 +402,13 @@
           }
         }
         if (!fill && !border) continue;
+        if (i >= 6 && !border) return null; // 遠い入れ物は、四辺の線があるときだけ
         let n = 0;
         for (const x of all) if (x && el.contains(x)) n++;
         const rc = el.getBoundingClientRect();
         if (n > 12 || (n >= 4 && n === all.length && (rc.width >= innerWidth * 0.9 || rc.height >= innerHeight * 0.8))) return null;
-        if (rc.height > innerHeight * 1.6 || (rc.height > innerHeight * 0.8 && rc.width > innerWidth * 0.9)) return null;
+        // 四辺に線がある枠は、縦に長くても枠（画面の横幅いっぱいのものだけ除く）
+        if (border ? rc.height > innerHeight * 3 || (rc.height > innerHeight * 0.8 && rc.width > innerWidth * 0.98) : rc.height > innerHeight * 1.6 || (rc.height > innerHeight * 0.8 && rc.width > innerWidth * 0.9)) return null;
         const extra = {};
         try {
           const ecs = getComputedStyle(e), tc = bxRgba(ecs.color), fs = parseFloat(ecs.fontSize) || 16;
@@ -416,7 +418,7 @@
           const emb = v => Math.max(0, Math.min(3, Math.round(v / fs * 100) / 100));
           const sw = ['Top', 'Right', 'Bottom', 'Left'].map(d => {
             const w = parseFloat(cs['border' + d + 'Width']) || 0, st = cs['border' + d + 'Style'], c = bxRgba(cs['border' + d + 'Color']);
-            return w >= 1 && st !== 'none' && st !== 'hidden' && c && c[3] > 0.2 ? [emb(w), bxHex(c)] : null;
+            return w >= 0.4 && st !== 'none' && st !== 'hidden' && c && c[3] > 0.2 ? [emb(w), bxHex(c)] : null;
           });
           // 枠の上下にくっついた、文字のない色の帯（黒い棒など）も線として拾う
           const barOf = (n, top, inside) => {
@@ -587,24 +589,36 @@
     return mergeScene(ep.scenes, ep.layouts, keep.map(x => x[0]), keep.map(x => x[1]));
   }
   // 今見えている本文の行（原文のない「＊＊＊」「……！」なども）をページの順番どおりに
+  // 段落の前にある空の段落（空行）の数。カカオのビューアのように、ページをめくる作りで画面の位置から空行を数えられないときに使う（イカ墨翻訳と同じ考え方）
+  const sceneEmpty = new WeakMap();
   function sceneBlocks() {
     const out = [];
     const isBlock = e => { const d = getComputedStyle(e).display; return d !== 'none' && d !== 'contents' && !d.startsWith('inline'); };
     for (const root of deepRoots()) {
       const kor = new Set(collectParas(root));
       const list = [];
+      let empty = 0;
+      const add = e => { sceneEmpty.set(e, empty); empty = 0; list.push(e); };
       for (const e of root.querySelectorAll('*')) {
         if (e.closest(HOSTS)) continue;
-        if (kor.has(e)) { list.push(e); continue; }
-        if (e.tagName === 'IMG') { if (isIllust(e) && ![...kor].some(k => k.contains(e))) list.push(e); continue; }
+        if (kor.has(e)) { add(e); continue; }
+        if (e.tagName === 'IMG') { if (isIllust(e) && ![...kor].some(k => k.contains(e))) add(e); continue; }
         if (!isBlock(e) || [...kor].some(k => k.contains(e) || e.contains(k))) continue;
         if ([...e.children].some(ch => isBlock(ch) && (ch.textContent || '').trim())) continue;
         const t = (e.textContent || '').replace(/\u00a0/g, ' ').trim();
-        if (!t || /^\d+\s*\/\s*\d+$/.test(t) || /^\d+(\.\d+)?\s*%$/.test(t)) continue;
+        // 中身のない段落（<p><br></p> など）は空行として数える。中に段落を持つ入れ物や画像の枠は数えない
+        if (!t) { if (list.length && !e.querySelector('img') && ![...e.children].some(ch => isBlock(ch))) empty++; continue; }
+        if (/^\d+\s*\/\s*\d+$/.test(t) || /^\d+(\.\d+)?\s*%$/.test(t)) continue;
         if (!isReadable(e, true)) continue;
-        list.push(e);
+        add(e);
       }
-      out.push(...list.filter(e => (e.tagName === 'IMG' || !isUiText(e)) && isOnScreen(e)));
+      // 外した段落（メニューなど）の前の空行は、次の段落に回す
+      let carry = 0;
+      for (const e of list) {
+        const keep = (e.tagName === 'IMG' || !isUiText(e)) && isOnScreen(e);
+        if (keep) { sceneEmpty.set(e, (sceneEmpty.get(e) || 0) + carry); carry = 0; out.push(e); }
+        else carry += sceneEmpty.get(e) || 0;
+      }
     }
     return out;
   }
@@ -961,7 +975,7 @@ ${body}</main></body></html>`;
     const sig = items.map(x => x.t).join('\u0001');
     if (sig === lastSig) return;
     lastSig = sig;
-    const bl = gapBlanks(items.map(x => x.el));
+    const bl = gapBlanks(items.map(x => x.el), items.map(x => Math.min(10, sceneEmpty.get(x.el) || 0)));
     const ep = loadEp();
     const els = items.map(x => x.el);
     recordScene(ep, items.map(x => x.t), items.map((x, k) => lineLay(x.el, bl[k], x.t, els)));
@@ -1003,7 +1017,29 @@ ${body}</main></body></html>`;
     return null;
   };
   const autoOn = () => !!autoSite() && GM_getValue('auto:' + location.host, true);
-  let autoSig = '', autoAt = 0, autoDone = '', autoToasted = '', recUserOff = '';
+  let autoSig = '', autoAt = 0, autoDone = '', autoToasted = '', recUserOff = '', autoTrDone = '';
+  // イカ墨翻訳が訳を表示している段落の中身を、いったん原文に戻して fn を動かし、すぐ訳に戻す（イカ墨翻訳は段落ごとに原文を data-kztl-src に覚えている）
+  function withOriginal(fn) {
+    const els = [...document.querySelectorAll('[data-kztl-tr][data-kztl-src]')];
+    // 訳のためにイカ墨翻訳が付けた日本語の字体・言語の印も、取り出すあいだは外す（原文の見た目で取り出す）
+    const saved = els.map(e => ({ h: e.innerHTML, ff: e.style.fontFamily, lang: e.getAttribute('lang') }));
+    try {
+      els.forEach(e => {
+        e.textContent = e.getAttribute('data-kztl-src') || '';
+        if (/kzja-/.test(e.style.fontFamily || '')) e.style.removeProperty('font-family');
+        if (e.getAttribute('lang') === 'ja') e.removeAttribute('lang');
+      });
+      fn();
+    } finally {
+      els.forEach((e, i) => {
+        if (!e.isConnected) return;
+        const o = saved[i];
+        e.innerHTML = o.h;
+        if (o.ff) e.style.fontFamily = o.ff; else e.style.removeProperty('font-family');
+        if (o.lang == null) e.removeAttribute('lang'); else e.setAttribute('lang', o.lang);
+      });
+    }
+  }
   function autoTick() {
     if (document.hidden || !autoOn()) return;
     if (autoSite() === 'kakao') {
@@ -1015,7 +1051,14 @@ ${body}</main></body></html>`;
       }
       return;
     }
-    if (document.querySelector('[data-kztl-tr]')) return; // 訳文を表示中は取り出さない
+    if (document.querySelector('[data-kztl-tr]')) {
+      // 訳の控えがある話は、開くとすぐ訳に置き換わる。まだ原文を取っていない話だけ、訳の下の原文で一度取り出す（前に取った原文は上書きしない）
+      if (autoTrDone !== pageId() && !GM_getValue(epKey(), null) && document.querySelector('[data-kztl-tr][data-kztl-src]')) {
+        autoTrDone = pageId();
+        try { withOriginal(() => extractAll(true, true)); } catch { /* 取れなくても、読むのはいつも通り */ }
+      }
+      return;
+    }
     const roots = findBodies();
     if (!roots.length) return;
     // 本文の読み込みが落ち着いてから取り出す（あとから読み込まれた分も、増えたらまた取り出して足す）

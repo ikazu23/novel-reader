@@ -1,12 +1,12 @@
-# iPhone版：最初の画面を KzViewController にする・Info.plist に足す
+# iPhone版：最初の画面を KzRootViewController（中に KzViewController を置く）にする・Info.plist に足す
 import sys, re, plistlib, pathlib
 app = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else 'mobile-app/ios/App/App')
 sb = app / 'Base.lproj' / 'Main.storyboard'
 s = sb.read_text(encoding='utf-8')
 n = s.count('customClass="CAPBridgeViewController"')
 s = re.sub(r'customClass="CAPBridgeViewController" customModule="Capacitor"( customModuleProvider="target")?',
-           'customClass="KzViewController" customModule="App" customModuleProvider="target"', s)
-assert 'KzViewController' in s, 'storyboard: CAPBridgeViewController not found'
+           'customClass="KzRootViewController" customModule="App" customModuleProvider="target"', s)
+assert 'KzRootViewController' in s, 'storyboard: CAPBridgeViewController not found'
 sb.write_text(s, encoding='utf-8')
 print('storyboard patched', n)
 pl = app / 'Info.plist'

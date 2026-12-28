@@ -6,6 +6,7 @@
 - しくみ：Android版の kzNative と同じ形を kz_ios.js で作る。値を返すもの（get/set/list/saveBegin/saveChunk）は prompt で同期、ほかは messageHandlers.kz。
   - KzStore：保存（Application Support/kzgm、Android と同じファイルの形）
   - KzBridge：保存・通信（Cookie 付き）・書き出し（共有シートで保存）
+  - KzRootViewController：いちばん外側。時計・電池の下に収まるように KzViewController を置く（全面だと上のメニューが押せない）
   - KzViewController：最初の画面（Capacitor）にスクリプトを差し込む。prompt だけ横取り（KzUIProxy）
   - KzBrowserViewController：リディ・カカオ・Postype・晋江・AO3・Munpia を開く画面（上のバー・下のバー・PC表示）
 - まだないもの：Googleドライブのログイン（iOS用のクライアントIDが要る）、画面を消しての読み上げ

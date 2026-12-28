@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.6.46
+// @version      10.8.3
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -47,6 +47,7 @@
 // ==/UserScript==
 
 const KZ_SET = GM_setValue;
+const KZ_DEL = GM_deleteValue;
 const KZ_MENU = typeof GM_registerMenuCommand === 'function' ? GM_registerMenuCommand : () => {};
 const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
 (function () {
@@ -85,7 +86,12 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
     '作品メモを自動で作る（人物・一人称・口調を話をまたいで統一）': 'Build work notes automatically (keeps names, pronouns and tone consistent across chapters)',
     '作品メモの更新に使うモデル（空欄で既定。ClaudeはHaikuで安く）': 'Model for updating notes (blank = default; Claude uses Haiku to save cost)',
     'この作品のメモ': 'Notes for this work', '（自動更新・手で直してもOK。作品のページで開いたときに表示）': '(updated automatically; you can edit it. Shown when opened on a page of the work)',
-    '追加の指示（1行に1つ。作品ごとに書き分けてOK）': 'Extra instructions (one per line; can be per work)',
+    '追加の指示・韓国語のサイト用（1行に1つ。作品ごとに書き分けてOK）': 'Extra instructions for Korean sites (one per line; can be per work)',
+    '追加の指示・中国語のサイト用（起点・晋江など）': 'Extra instructions for Chinese sites (Qidian, Jinjiang, etc.)',
+    '中国語の人名の書き方': 'How to write Chinese names',
+    '漢字のまま（林動）': 'Keep kanji (林動)',
+    '漢字＋最初だけ読み（林動（リン・ドン））': 'Kanji + reading the first time',
+    'カタカナ（リン・ドン）': 'Katakana (リン・ドン)',
     '例：『作品名』主人公ソン・ユハン（男）の一人称は地の文・台詞とも「俺」': 'e.g. In "Title", the protagonist Song Yuhan (male) speaks casually and bluntly',
     '保存': 'Save', '戻る': 'Back', '記録の引っ越し・バックアップ': 'Move / back up your data', '訳の記録（ほかの端末へ移すとき。APIキーは含まれません）': 'Translation records (to move to another device; API keys are not included)',
     '記録を書き出す': 'Export records', '記録を読み込む': 'Import records',
@@ -489,9 +495,22 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   });
   // 訳の記録が変わったら、クラウドへの自動バックアップの印を付ける
   let backupDirty = false, backupTimer = 0;
+  // ドライブ同期の「変わった印」：同期するデータ（訳・メモ・設定など）が変わったときだけ付ける。
+  // アプリに戻るたびに全部を読み直して比べると重いので、印がなければ（向こうも変わっていなければ）同期しない
+  const SYNC_MARK_RE = /^(cfg$|cache2?:|live:|para:|sheet:|gloss:|repl:|tail:|ilmark:|ezc_(c|p|w|a|h|e|t):)/;
+  const markSync = k => {
+    if (!SYNC_MARK_RE.test(String(k))) return;
+    try { KZ_SET('kzsync:dirty', Date.now()); } catch { /* 印を付けられなくても、同期は前と同じように動く */ }
+  };
+  const GM_deleteValue = (k) => { KZ_DEL(k); markSync(k); };
   const GM_setValue = (k, v) => {
     KZ_SET(k, v);
-    if (/^(cache2?:|live:|para:|sheet:|tail:|ep:)/.test(k)) { backupDirty = true; scheduleBackup(); }
+    markSync(k);
+    if (/^(cache2?:|live:|para:|sheet:|gloss:|repl:|tail:|ep:)/.test(k)) { backupDirty = true; scheduleBackup(); }
+    // ノベルへ渡すものの「変わった印」（ノベルを開くたびに全部を読み直さないように、変わった分だけ調べる）
+    if (k.startsWith('ep:') || k.startsWith('live:')) {
+      try { const dk = k.startsWith('ep:') ? 'epdirty' : 'livedirty'; const d = GM_getValue(dk, {}) || {}; if (!d[k]) { d[k] = 1; KZ_SET(dk, d); } } catch { /* 印を付けられなくても、1日1回は全部調べる */ }
+    }
   };
 
   // ---------- 原文の言語（韓国語・中国語・英語）----------
@@ -507,13 +526,22 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   };
   const LANGS = {
     ko: { name: '韓国語', novel: '韓国語ウェブ小説', min: 2,
-      names: '人名はカタカナ表記。店名・施設名・組織名・スキル名・アイテム名など意味のある固有名詞は、音をそのままカタカナにせず、意味が伝わる日本語にする（例：책방=本屋、固有の部分だけカタカナ）。' },
+      names: '人名はカタカナ表記。名字のない名前だけの呼び方や、「〜이」「〜아」「〜야」が付いた呼び方でも、漢字を当てずにカタカナにする（例：연준이→ヨンジュン、민수야→ミンス。名前の後ろの이・아・야は訳さない）。店名・施設名・組織名・スキル名・アイテム名など意味のある固有名詞は、音をそのままカタカナにせず、意味が伝わる日本語にする（例：책방=本屋、固有の部分だけカタカナ）。' },
     zh: { name: '中国語', novel: '中国語ウェブ小説', min: 4,
       names: '人名・地名は原文の漢字を日本の字体（新字体）に直して使う。簡体字・繁体字のまま残さない。門派・組織・功法・スキル・アイテムなどの固有名詞は漢字を活かしつつ、日本の読者に意味が伝わる表記にする。' },
     en: { name: '英語', novel: '英語のウェブ小説', min: 8,
       names: '人名はカタカナ表記。店名・施設名・組織名・スキル名・アイテム名など意味のある固有名詞は、音をそのままカタカナにせず、意味が伝わる日本語にする（例：The Rusty Anchor=錆びた錨亭）。' },
   };
   const LANG_OPT = { auto: '自動', ko: '韓国語', zh: '中国語', en: '英語' };
+  // 中国語の人名の書き方（設定で選ぶ）
+  const ZH_NAMES = {
+    kanji: '人名・地名は原文の漢字を日本の字体（新字体）に直して使う（例：林动→林動）。カタカナにしない。簡体字・繁体字のまま残さない。門派・組織・功法・スキル・アイテムなどの固有名詞は漢字を活かしつつ、日本の読者に意味が伝わる表記にする。',
+    kanji1: '人名・地名は原文の漢字を日本の字体（新字体）に直して使う。その話で初めて出たときだけ、漢字のすぐ後に（ ）でカタカナの読みを付ける（例：林動（リン・ドン））。2回目からは漢字だけ。簡体字・繁体字のまま残さない。門派・組織・功法・スキル・アイテムなどの固有名詞は漢字を活かしつつ、日本の読者に意味が伝わる表記にする。',
+    kana: '人名・地名は中国語の読みのカタカナにする（例：林动→リン・ドン）。姓と名の間は「・」。門派・組織・功法・スキル・アイテムなどの固有名詞は、音をそのままカタカナにせず、漢字を活かして日本の読者に意味が伝わる表記にする。',
+  };
+  const ZH_NAMES_MEMO = { kanji: '人名の訳語は日本の字体の漢字で書く（カタカナにしない）。', kanji1: '人名の訳語は日本の字体の漢字で書く（カタカナにしない。読みは書かない）。', kana: '人名の訳語は中国語の読みのカタカナで書く。' };
+  // 日本語に訳すときの名前の決まり（中国語は設定の書き方）
+  const namesJa = (l) => (curLang() === 'zh' ? (ZH_NAMES[cfg().zhNames] || ZH_NAMES.kanji) : l.names);
   // 自動のときは本文の文字から判定（ページが変わるか数秒たつと判定し直す）
   // small=true：本文の場所が分かっている（イカ墨ノベルなど）ので、短い文でも判定する
   // 文字のまとまり（テキストノード）ごとに数えて足す：日本語のメニューやボタンが混ざっていても引きずられない
@@ -546,6 +574,10 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   const resetLang = () => { langCache.at = 0; langSticky.clear(); };
   let langCache = { at: 0, id: '', lang: 'ko' };
   function curLang() {
+    // 次の話の先読み中（目印を次の話にしている間）は、今の画面の言語を使う
+    // （画面には訳した今の話が出ているので、次の話の言語として判定すると漢字の多い日本語を中国語と間違える）
+    let ovr = null; try { ovr = markOverride; } catch { /* 準備前 */ }
+    if (ovr) { markOverride = null; try { return curLang(); } finally { markOverride = ovr; } }
     const now = Date.now();
     let id = '';
     try { id = pageId(); } catch { /* 準備前 */ }
@@ -612,20 +644,43 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   // イカ墨ノベルなど、ページ側が作品・話の目印を出しているときはそれを使う
   //   <html data-kztl-work="作品ID" data-kztl-title="作品名" data-kztl-ep="話ID" data-kztl-ep-title="話のタイトル">
   //   本文の入れ物には data-kztl-body
-  const mark = () => document.documentElement.dataset;
+  // 先読み（次の話を裏で訳す）のあいだだけ、話の目印を次の話にする（題名・話の見分けを次の話のものに）。同期の処理の中だけで使う
+  let markOverride = null;
+  const mark = () => markOverride || document.documentElement.dataset;
   const onKzNovel = () => location.host === 'ikazu23.github.io' || !!mark().kztlEp; // イカ墨ノベルの画面か
   // イカ墨ノベルが本文に付ける飾り：単語帳の下線（kw）・知らない単語の色（ko-new）・自分の訳がまだの段落のうす字（ko-untr）・検索の色（sh）は
   // 本の装飾ではないので、ただの文字として扱う。単語メモの印（ko-note-mark）・自分の訳の欄（ko-tr）は訳す文字に入れない
   const KZN_PLAIN = ['kw', 'ko-new', 'ko-untr', 'sh'];
   const KZN_SKIP = ['ko-note-mark', 'ko-tr', 'ko-tr-input'];
+  // 起点：作品名は《》の中、話の名前は「第◯章 …」（スマホ版は今訳している章の見出し）
+  const qdClean = t => String(t || '').replace(/《[^》]*》/, '').replace(/\s*[_\-–|｜]\s*(小说在线阅读|起点中文网|起点女生网|阅文).*$/, '').replace(/\s+/g, ' ').trim();
+  function qdTitle() {
+    const CH = /第\s*[〇零一二两三四五六七八九十百千万\d]+\s*[章节回话卷]/;
+    try {
+      if (qdOn()) {
+        const hit = e => e && /^H[1-6]$|title|chapter/i.test(e.tagName + ' ' + (e.className || '')) && CH.test(e.textContent || '') && (e.textContent || '').trim().length < 80;
+        const inner = qdCur.querySelector('h1,h2,h3,[class*=title]');
+        if (inner && CH.test(inner.textContent || '') && inner.textContent.trim().length < 80) return qdClean(scrText(inner));
+        for (let e = qdCur, up = 0; e && up < 3; e = e.parentElement, up++) {
+          for (let p = e.previousElementSibling, n = 0; p && n < 6; p = p.previousElementSibling, n++) {
+            if (hit(p)) return qdClean(scrText(p)); // 見出しのうしろのコメント数（999 など）は入れない
+            const h = p.querySelector && [...p.querySelectorAll('h1,h2,h3,[class*=title]')].reverse().find(x => CH.test(x.textContent || '') && x.textContent.trim().length < 80);
+            if (h) return qdClean(scrText(h));
+          }
+        }
+      }
+    } catch { /* 見つからなければページの題名 */ }
+    return qdClean(document.title);
+  }
   const pageTitle = () => {
     const d = mark();
+    if (!d.kztlWork && isQidian()) return [workName(), qdTitle()].filter(Boolean).join(' ');
     return d.kztlWork ? [d.kztlTitle, d.kztlEpTitle].filter(Boolean).join(' ') || document.title : document.title;
   };
 
   const MODELS = { gemini: 'gemini-3.5-flash', claude: 'claude-sonnet-5', openai: 'deepseek-flash', plamo: 'plamo', solar: 'solar-pro4' };
   // 一覧に出す候補
-  const CANDIDATES = { claude: ['claude-sonnet-5-5', 'claude-sonnet-5', 'claude-opus-5-5', 'claude-haiku-4-5-20251001'], openai: ['deepseek-flash', 'deepseek-v4-pro'], solar: ['solar-pro4'] };
+  const CANDIDATES = { claude: ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-opus-5-5', 'claude-haiku-4-5-20251001'], openai: ['deepseek-flash', 'deepseek-v4-pro'], solar: ['solar-pro4'] };
   // 訳し方：読みやすさ寄り（今まで通り）・バランス・忠実寄り。temp は文のばらつき（null なら今まで通り）
   const STYLES = {
     read: { temp: null, note: '' },
@@ -638,9 +693,9 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   // 混雑時の予備（賢いモデルのみ。Lite系は入れない）
   const FALLBACKS = { gemini: 'gemini-3-flash-preview, gemini-2.5-flash', claude: '', openai: '', plamo: '', solar: '' };
   // 作品メモの更新に使う安いモデル（空欄なら翻訳と同じモデル）
-  const SHEET_MODELS = { claude: 'claude-haiku-4-5-20251001', gemini: '', openai: '', plamo: '', solar: '' };
+  const SHEET_MODELS = { claude: 'claude-haiku-5-5', gemini: '', openai: '', plamo: '', solar: '' };
   const DEF = {
-    mode: 'inplace', style: 'read', think: '', provider: 'gemini', key: '', model: '', baseUrl: 'https://api.deepseek.com', chunk: 4000, instructions: '', fallback: '', parallel: 2, adult: true, autoSheet: true, quickStart: true,
+    mode: 'inplace', style: 'read', think: '', provider: 'gemini', key: '', model: '', baseUrl: 'https://api.deepseek.com', chunk: 4000, instructions: '', instructionsZh: '', zhNames: 'kanji', fallback: '', parallel: 2, adult: true, autoSheet: true, quickStart: true,
     glossary: '', bili: false,
   };
   // APIキー・モデル・予備モデルはエンジンごとに別々に保存（切り替えても入れ直さなくていい）
@@ -693,11 +748,12 @@ Rules:
 - 直訳ではなく、日本の小説として自然な文体にする。語順・主語の省略・語尾は日本語として自然に整える。
 - 会話文は人物の性格・関係性に合った口語にする。
 ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモではなく、セリフごとに原文の文末で決める。-습니다／-ㅂ니다／-습니까・-요・-죠／-지요・-네요・-군요・-거든요・-ㄹ게요・-세요・-ㄹ까요・-는데요・-잖아요で終わるセリフは丁寧語（です・ます）、-아／-어・-야・-지・-냐・-니・-자・-거든・-잖아で終わるセリフはタメ口にする。해요体（요で終わる）は柔らかめの「です・ます」（〜ですよ、〜ますね）にして、「〜だよ」「〜じゃん」にしない。同じ人物でも、相手や場面で切り替わるのは原文どおりにする。\n' : ''}- 与えられた文脈（話全体の原文、直前の訳文）を踏まえ、呼称・一人称・口調・代名詞を一貫させる。
-- 用語集・作品メモがある場合、その訳語に必ず従う。
-- ${l.names}
+- 用語集・作品メモがある場合、その訳語に必ず従う。用語集と作品メモ・前の訳文で訳語が違うときは、用語集を優先する。『』［］【】の中の名前・称号でも、用語集の語は用語集の訳語にする（意味を訳したり漢字を当てたりしない）。
+- ${namesJa(l)}
 - 出力は訳文のみ。前置き、注釈、見出しは一切付けない。
 - 文字化け（漢字・記号・ハングル・英字などがでたらめに混ざった、読めない文字の羅列）は訳さず、原文の文字を一字も変えずにそのまま出す。
 - 機械音声・呪文のような崩れた文や繰り返し、文字の間の空白などの演出は、${l.name}のまま残さず、同じ雰囲気の日本語で再現する。
+- 原文の□・■などの伏せ字（文字が消えていく演出・検閲の黒塗り）は、訳でも消えた字に当たる所を伏せ字にする。記号は原文と同じもの（■なら■、□なら□）を使い、数と割合を原文に近づける。消えた字を推測して補わない（読めない所は、訳でも読めないままにする）。伏せ字だけの行・ほとんど伏せ字の行は、そのまま出す。
 - 原文を出力に含めない。「原文 -> 訳文」や「原文（訳文）」のような対訳形式にしない。作中のルール文・システムメッセージ・標語・引用文なども含め、${l.name}の文は一文字も残さない（文字化けの羅列だけは例外）。表や記号（| など）の形はそのまま保ち、中の${l.name}だけを日本語にする。`; };
 
   const sysNum = () => OUT_ZH ? sys() + `
@@ -752,16 +808,73 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   const NON_BODY = /comment|reply|review|recommend|related|banner|footer|header|(^|[\s_-])nav|gnb|lnb|toolbar|sidebar|share|ranking|popular|advert|(^|[\s_-])ad([\s_-]|$)|episode[-_]?list|series[-_]?list|other[-_]?(book|work)|댓글|추천|리뷰/i;
   // 名前に comment などが入っていても本文の入れ物（晋江の段落コメント付き本文など）
   const BODY_OK = /paragraph_?comment_?content|noveltext|novelbody|userstuff|chapter[-_]?(content|text|body)|read[-_]?content/i;
+  // 起点中文網：本文の外（本章说＝章のコメント、段落コメントの吹き出し、アプリへの案内など）
+  function isQidian() { return /(^|\.)qidian\.com$/.test(location.hostname); }
+  const QD_UI = /^(本章说|讨论热烈|上起点App|同人创作|下载txt|听书|书友圈|菜单|目录|上一章|下一章|投月票|打赏|推荐票|月票|加入书架|段评|章评|全部评论|\d+条评论|热门评论)/;
+  function qdNoise(el, stopAt) {
+    if (QD_UI.test((el.textContent || '').trim())) return true;
+    for (let e = el; e && e.nodeType === 1 && e !== stopAt; e = e.parentElement) {
+      const t = (e.textContent || '').trim();
+      if (e !== el && QD_UI.test(t)) return true; // 「本章说」などで始まるまとまりの中
+      // 段落コメントの吹き出し（アイコンの画像＋短い文）
+      if (t.length < 400 && e.querySelector && e.querySelector('img') && !(e.tagName === 'MAIN' || /read-content|chapter-content/.test(e.className || ''))) return true;
+    }
+    return false;
+  }
+  // 起点：段落のうしろのコメント数（「357」のような数字だけの印）は訳す文字に入れない
+  const qdBadge = ch => isQidian() && (ch.matches('.review, .review-count, .comment-count, [class*="review"], [data-segid]') || /^\s*\d{1,6}\s*$/.test(ch.textContent || ''));
+  // ---------- 文字をわざと崩して表示している章か（AIを使わずに調べる・料金なし）----------
+  // 起点・晋江の有料章などは、HTMLの文字を別の字にすり替えて、専用フォントで正しい字の形に見せていることがある。
+  // そのまま送ると、すり替えた字を訳してしまう（意味のない訳に料金がかかる）。訳す前に見つけて、送らずに知らせる
+  const ZH_COMMON = new Set('的一是不了人我在有他这中大来上个到说们为子和你地出道也时年得就那要下以生会自着去之过家学对可她里后小么心多天而能好都然没日于起还发成事只作当想看文无开手十用主行方又如前所本见经头面公同三已老从动两长知样现分将外但身些与高意进把法此实回二理点月明其种声全工己话儿者向情部正名定女问力机给等几很最间新什打便位因重被走四第门相次东口使西再真听气信少关并内加化由却先山五太水万眼体别处总才场书比住九笑通目报立马命张活难神数件安表原车白应路期叫死常提感金何更反合放做系计或利受光王果亲界及今务制解各任至清物台象记边共风战干接它许八特觉望直服林题建南度色字请交爱让认算论百吃义怎元术结六功指思非流每青管夫连远资跟带花快条变联言往展该领传近留红决周保达办运半候七必城父强步完深即求品士转量空甚众轻程告江语英满式李息写呢识极令黄德收脸钱倒未持取始双越史千片容像找友孩站改议形早房音火际则首单据导影失拿网香似专石若兵弟谁校读志飞观争究包组造落视离虽坏兴切团跑尔群叶奶');
+  const ZH_BI = '一个 没有 什么 自己 我们 他们 知道 这个 那个 起来 时候 就是 不是 可以 已经 还是 现在 这样 出来 一下 怎么 看着 一样 一点 因为 所以 但是 如果 虽然 然后 只是 不过 这么 那么 这些 那些 之后 之前 的时候 下来 过来 回来 一些 一种 一次 一直 东西 事情 心中 心里 身上 脸上 眼中 眼睛 声音 地方 问题 意思 不能 不会 不要 可能 应该 觉得 看到 听到 开始 还有 也是 都是 只能 一声 一眼 之中 之间 所有 而是 便是 却是 有些 这里 那里 哪里 准备 发现 感觉 突然 似乎 当然 其中 两人 众人 少女 父亲 母亲 主角 世界'.split(' ');
+  function scrambled(els, src) {
+    try {
+      // ①私用領域の文字（専用フォントでだけ字になる記号）
+      const pua = (src.match(/[\uE000-\uF8FF]|[\uDB80-\uDBFF][\uDC00-\uDFFF]/g) || []).length;
+      if (pua >= 3) return '専用フォントの記号の字';
+      // ②飾り（::before / ::after）で本文の字を足している
+      // （並べ替えは見た目の作りだけでは決めない：起点のふつうの章でも並べ替えの作りが使われていて、まちがえて止めていた。
+      //   本当に字が並べ替えられていれば、③の「よく使う2字の言葉」がなくなるのでそちらで見つかる）
+      let pse = 0;
+      for (const el of els.slice(0, 80)) {
+        for (const n of [el, ...el.querySelectorAll('*')].slice(0, 60)) {
+          for (const ps of ['::before', '::after']) {
+            const c = getComputedStyle(n, ps).content;
+            if (c && c !== 'none' && c !== 'normal' && /[\u4E00-\u9FFF]/.test(c)) pse++;
+          }
+        }
+      }
+      if (pse >= 3) return '飾りで足された字';
+      // ③字の並びが中国語の文章になっていない（よく使う字・よく使う2字の言葉の割合）
+      const han = (src.match(/[\u4E00-\u9FFF]/g) || []);
+      if (han.length >= 150) {
+        const common = han.filter(c => ZH_COMMON.has(c)).length / han.length;
+        if (common < 0.4) return 'よく使う字がほとんどない';
+      }
+      if (han.length >= 300) {
+        const h = han.join('');
+        let n = 0;
+        for (const b of ZH_BI) for (let i = h.indexOf(b); i >= 0; i = h.indexOf(b, i + 1)) n++;
+        if (n * 100 / h.length < 1) return 'ふつうの言葉の並びがない';
+      }
+    } catch { /* 調べられないときは止めない */ }
+    return '';
+  }
   function inNonBody(el, stopAt) {
+    if (isQidian() && qdNoise(el, stopAt)) return true;
     for (let e = el; e && e.nodeType === 1 && e !== stopAt; e = e.parentElement) {
       if (/^(A|BUTTON|NAV|HEADER|FOOTER|ASIDE|FORM|TEXTAREA|INPUT|SELECT)$/.test(e.tagName)) return true;
       const role = e.getAttribute('role');
       if (role && /navigation|button|banner|complementary|contentinfo|dialog|form|search/.test(role)) return true;
       const idc = (e.id || '') + ' ' + (typeof e.className === 'string' ? e.className : '');
       if (idc.trim() && NON_BODY.test(idc) && !BODY_OK.test(idc)) return true;
+      // イカ墨ノベルの「84 / 1068話」（話の番号）・ページの案内は本文ではない
+      if (e.classList && KZN_UI.some(c => e.classList.contains(c)) && onKzNovel()) return true;
     }
     return false;
   }
+  const KZN_UI = ['pnl', 'page-hint', 'ux-cont-ep'];
   // 本文の段落がいちばん集まっている入れ物を選ぶ（コメント欄やおすすめ欄に韓国語が多くても引きずられない）
   function bestContainer(root) {
     const paras = collectParas(root).filter(p => !inNonBody(p, root) && !isUiWord(p.textContent));
@@ -806,6 +919,11 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     const mb = markedBody();
     if (mb) return mark().kztlEp ? [mb] : []; // 目印のあるアプリで話をひらいていないとき（本棚・目次）は訳さない
     const sb = siteBody();
+    if (sb && isQidian()) {
+      // 起点：1章だけ（「訳」を押したときに画面に出ていた章）
+      const c = qdOn() ? qdCur : qdPick();
+      if (c) return [c];
+    }
     if (sb && ko(sb.textContent) > 0) return [sb];
     const saved = GM_getValue('sel:' + location.host);
     if (saved) {
@@ -927,7 +1045,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       if (sse && sse.onText && !noDirect && !/Firefox\//.test(navigator.userAgent)) {
         directStream(url, headers, body, progress).then(r => {
           if (r) finish(r.status, r.txt, r.headers); else viaGM();
-        }, e => rej(e));
+        }, e => { if (e && e.partialRaw) { try { e.partialText = sse.parse(e.partialRaw).text || ''; } catch { /* 読めなければなし */ } } rej(e); });
         return;
       }
       viaGM();
@@ -967,7 +1085,14 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
               clearTimeout(endT);
               if (sseEnded(txt)) endT = setTimeout(() => { ended = true; try { reader.cancel(); } catch { /* 閉じられなくても */ } }, SSE_END_WAIT);
             }
-          } catch (e) { if (!ended) { clearTimeout(endT); return rej(new Error('通信エラー（' + (e && e.message) + '）')); } }
+          } catch (e) {
+            if (!ended) {
+              clearTimeout(endT);
+              const er = new Error('通信エラー（' + (e && e.message) + '）');
+              try { er.partialText = sse.parse(txt).text || ''; } catch { /* 読めなければなし */ }
+              return rej(er);
+            }
+          }
           clearTimeout(endT);
           finish(r.status, txt, r.responseHeaders);
         },
@@ -1010,7 +1135,13 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
         clearTimeout(endT);
         if (r.ok && sseEnded(txt)) endT = setTimeout(() => { ended = true; clearTimeout(timer); try { reader.cancel(); } catch { /* 閉じられなくても */ } }, SSE_END_WAIT);
       }
-    } catch (e) { if (!ended) throw new Error(timedOut ? 'タイムアウト' : '通信エラー（' + (e && e.message) + '）'); }
+    } catch (e) {
+      if (!ended) {
+        const er = new Error(timedOut ? 'タイムアウト' : '通信エラー（' + (e && e.message) + '）');
+        er.partialRaw = r.ok ? txt : ''; // 途中まで届いた訳（料金はもうかかっている）を捨てないように
+        throw er;
+      }
+    }
     finally { clearTimeout(timer); clearTimeout(endT); }
     return { status: r.status, txt, headers: hs };
   }
@@ -1063,6 +1194,21 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       },
       onerror: () => rej(new Error('通信エラー')), ontimeout: () => rej(new Error('タイムアウト')),
     }));
+  }
+
+  // 作品メモ用：いちばん新しいHaiku（Anthropicの一覧は新しい順）。1日1回だけ確かめ、取れなければ前回の値か既定
+  const haikuOf = ids => ids.find(n => /^claude-haiku-/.test(n) && !/-\d{8}$/.test(n)) || ids.find(n => /^claude-haiku-/.test(n)) || '';
+  function rememberHaiku(ids) {
+    const h = haikuOf(ids || []);
+    if (h) try { GM_setValue('claudeHaiku', { id: h, at: Date.now() }); } catch { /* 覚えられなくても既定で動く */ }
+    return h;
+  }
+  async function newestHaiku(c) {
+    let v = null;
+    try { v = GM_getValue('claudeHaiku', null); } catch { /* なし */ }
+    if (v && v.id && Date.now() - (v.at || 0) < 864e5) return v.id;
+    try { const h = rememberHaiku(await listOtherModels('claude', c.key)); if (h) return h; } catch { /* 取れなければ下へ */ }
+    return (v && v.id) || SHEET_MODELS.claude;
   }
 
   // ---------- ストリーミング応答の読み取り ----------
@@ -1148,8 +1294,8 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       const m = String(line).match(/^\s*([^=＝｜|\n]{1,40}?)\s*[=＝]\s*([^｜|\n]{1,40})/);
       if (m && m[1].trim() && m[2].trim()) out.push([m[1].trim(), m[2].trim()]);
     };
-    String(c.glossary || '').split('\n').forEach(add);
-    try { String(getSheet() || '').split('\n').forEach(add); } catch { /* メモなし */ }
+    String(getWorkGloss() + '\n' + (c.glossary || '')).split('\n').forEach(add);
+    try { sheetPlain(getSheet()).split('\n').forEach(add); } catch { /* メモなし */ }
     return out;
   }
   const PT = k => '<|plamo:' + k + '|>';
@@ -1289,6 +1435,8 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       let j;
       try { j = await call(); }
       catch (e) {
+        // 通信が途中で切れた（アプリを切り替えた・電波など）：届いた所までの訳を使い、残りだけ訳し直す（全部を送り直すと二重に料金がかかる）
+        if (e && e.partialText && e.partialText.trim().length > 200) { const er = new Error('CUT: ' + e.message); er.partial = e.partialText; throw er; }
         if (noCache && /^400/.test(e.message) && /cache_?control/i.test(e.message)) {
           noCache = false; cacheCtlBad.add(model);
           try { GM_setValue('cacheCtlBad', [...cacheCtlBad]); } catch { /* 覚えられなくても動く */ }
@@ -1331,21 +1479,52 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       return j.text;
     }
     if (c.provider === 'claude') {
-      const j = await req('https://api.anthropic.com/v1/messages', {
+      // 考える量：既定（空）は「考えない」＝すぐ訳が届き、考えた分の料金もかからない。
+      // 低〜特高を選ぶと、考えてから訳す（effort）。使えないモデルは、使える送り方を覚えて次からそれで送る
+      const want = THINK_LEVELS.includes(c.think) ? c.think : '';
+      const tk = 'claude:' + model + '|' + want;
+      let mode = thinkFix.has(tk) ? thinkFix.get(tk) : (want || 'off');
+      const thinkBody = m => (m === 'off' ? { thinking: { type: 'disabled' } }
+        : m ? { thinking: { type: 'adaptive' }, output_config: { effort: m } } : {});
+      const send = m => req('https://api.anthropic.com/v1/messages', {
         'x-api-key': c.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true',
       }, {
-        model, max_tokens: 32000, stream: true,
+        model, max_tokens: 32000, stream: true, ...thinkBody(m),
         // 話全体の原文などの共通部分をキャッシュ：2回目以降の塊は入力が約1/10の料金になり、回数制限にも当たりにくくなる
         system: [{ type: 'text', text: system },
           ...(ctx ? [{ type: 'text', text: ctx, cache_control: { type: 'ephemeral' } }] : [])],
         messages: [{ role: 'user', content: msg }],
       }, { parse: parseClaude, onText });
+      let j;
+      for (;;) {
+        try { j = await send(mode); break; } catch (e) {
+          // 「その考え方は使えない」と言われたら、1段ずつ弱めて送り直す（特高→高、オフ→低、それでもだめなら指定なし）
+          if (!(e && /^400/.test(e.message) && /think|effort|output_config/i.test(e.message)) || mode === '') throw e;
+          mode = mode === 'xhigh' ? 'high' : mode === 'off' ? 'low' : '';
+          thinkFix.set(tk, mode);
+          try { GM_setValue('thinkFix', Object.fromEntries(thinkFix)); } catch { /* 覚えられなくても動く */ }
+        }
+      }
       if (j.err) {
         // 途中で混雑・回数制限になった場合も、待って再試行できるようにする
         const code = j.err.type === 'overloaded_error' ? 529 : j.err.type === 'rate_limit_error' ? 429 : 500;
         throw new Error(code + ': ' + (j.err.message || j.err.type));
       }
-      if (j.stop === 'refusal') throw new Error('BLOCKED: refusal');
+      // 断られたか：止められた（refusal）か、訳す依頼なのに番号の付いた訳がなく、断りの文だけが返ってきた
+      const refusedText = !j.text.includes('[[') && /\[\[\d+\]\]/.test(msg) && j.text.length < 1500
+        && /I (?:can(?:'|’)?t|cannot|am not able|'m not able|won(?:'|’)t)|unable to|申し訳|できません|控えさせて|お手伝いでき/i.test(j.text);
+      if (j.stop === 'refusal' || refusedText) {
+        // 著作権（そのまま書き写す・全文の訳）を理由に断られたときは、ほかのAIで回避しない（いつも通り止まる）
+        const copyright = /copyright|著作権|reproduc|verbatim|line-by-line|word-for-word|著作物|転載/i.test(j.text);
+        const gk = (c.keys && c.keys.gemini) || '';
+        if (!copyright && gk) {
+          // 成人向けの場面などで断られた：その部分だけGeminiで訳す（Geminiの設定・モデルを使う）
+          const g = Object.assign({}, c, { provider: 'gemini', key: gk, model: (c.models && c.models.gemini) || '', fallback: (c.fallbacks && c.fallbacks.gemini) || '' });
+          try { ui.toast(trUI('Claudeに断られた部分をGeminiで訳しています'), 4000); } catch { /* 表示できなくても訳は続ける */ }
+          return llm(g, system, user, '', onText);
+        }
+        throw new Error('BLOCKED: refusal' + (copyright ? ' (copyright)' : ''));
+      }
       return j.text;
     }
     // Solar（韓国Upstage）：OpenAI互換。原文を書き写したり同じ文を繰り返したりしやすいので、指示を足す
@@ -1472,6 +1651,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       for (const m of [...list]) {
         try { return await fn(m); }
         catch (e) {
+          if (e && e.partial) throw e; // 途中まで訳せている：同じものを送り直さず、届いた分を使う
           lastErr = e;
           const code = +((e.message.match(/^(\d{3})/) || [])[1] || 0);
           if (code === 404) { badModels.add(m); list = list.filter(x => x !== m); continue; }
@@ -1521,19 +1701,193 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   // タイトルの数字（話数）を伏せたものを作品のキーにする
   // ---------- 作品ごとの記録（人物・用語メモと「前の話の最後」）----------
   // 作品の見分け方：カカオはアドレスの作品番号、それ以外はタイトルから話数やサイト名を除いたもの
-  const workName = () => (mark().kztlWork ? mark().kztlTitle || mark().kztlWork : document.title)
+  const workName = () => (!mark().kztlWork && isQidian() && /《(.+?)》/.test(document.title)) ? document.title.match(/《(.+?)》/)[1].trim() : workNameRaw();
+  const workNameRaw = () => (mark().kztlWork ? mark().kztlTitle || mark().kztlWork : document.title)
     .replace(/\s*[|｜\-–:]\s*(카카오페이지|카카오 페이지|리디북스|리디|RIDI|RIDIBOOKS|네이버 ?시리즈|NAVER|문피아|MUNPIA|노벨피아|NOVELPIA|조아라|JOARA|포스타입|POSTYPE|블라이스|BLICE|원스토리|ONESTORE|밀리의 ?서재|북큐브|미스터블루|봄툰|레진|교보문고|예스24|알라딘)[^|｜]*$/i, '')
     .replace(/\d+\s*(화|話|권|편|회|부)?/g, '#').replace(/\s+/g, ' ').trim();
   function workKey() {
     if (mark().kztlWork) return 'ikasumi:' + mark().kztlWork;
     const m = location.pathname.match(/\/content\/(\d+)/);
     if (/kakao/.test(location.host) && m) return 'kakao:' + m[1];
+    // 起点：本の番号（章ごとに別の作品にならないように）
+    const q = isQidian() && location.pathname.match(/\/(?:chapter|book|info)\/(\d+)/);
+    if (q) return 'qidian:' + q[1];
     return location.host + ':' + workName();
   }
   const oldSheetKey = () => 'sheet:' + location.host + ':' + document.title.replace(/\d+/g, '#').replace(/\s+/g, ' ').trim();
   const sheetKey = () => 'sheet:' + workKey();
+  // この作品だけの用語集（作品メモと同じ作品の決め方。自動では書き換えない・消えない）
+  const glossKey = () => 'gloss:' + workKey();
+  const getWorkGloss = () => { try { return String(GM_getValue(glossKey(), '') || ''); } catch { return ''; } };
+  // ---------- 訳の置き換え（AIを使わない直し） ----------
+  // 1行に「間違い→正しい」。保存済みの訳を表示するとき・イカ墨ノベルへ渡すときに、その作品の訳の中を置き換える（保存した訳そのものは書き換えない）。
+  // 全作品共通（設定の repl）と、作品ごと（repl:作品）。用語集の訳語を変えたときは、古い訳語→新しい訳語を自動で足す
+  const replKey = (wk = workKey()) => 'repl:' + wk;
+  const replPairs = txt => String(txt || '').split('\n').map(l => l.trim().match(/^(.+?)\s*(?:→|⇒|->)\s*(.*)$/)).filter(m => m && m[1].trim())
+    .map(m => [m[1].trim(), m[2].trim()]);
+  let replCache = { key: null, pairs: [] };
+  function replFor(wk) {
+    let raw = '';
+    try { raw = String((GM_getValue('cfg', {}) || {}).repl || '') + '\n' + String(GM_getValue(replKey(wk), '') || ''); } catch { return []; }
+    if (replCache.key !== wk + '\u0000' + raw) replCache = { key: wk + '\u0000' + raw, pairs: replPairs(raw) };
+    return replCache.pairs;
+  }
+  // 文字の部分だけ置き換える（<b> などの目印の中は触らない）。正しい語が間違いの語を含むとき（ウシン→ウシングループ）は、もう正しい所を二重にしない
+  function replText(t, pairs) {
+    if (t == null || !pairs.length) return t;
+    const one = (x, [a, b]) => (b.includes(a) ? x.split(b).map(seg => seg.split(a).join(b)).join(b) : x.split(a).join(b));
+    return String(t).split(/(<[^>]*>)/).map(seg => (seg.startsWith('<') ? seg : pairs.reduce(one, seg))).join('');
+  }
+  const replFix = (t, wk) => { try { return replText(t, replFor(wk || workKey())); } catch { return t; } };
+  // 置き換えを変えたときの印（ノベルへ渡す訳を、置き換えたあとの訳で送り直すため）
+  const replBump = () => { try { GM_setValue('replv', Date.now()); } catch { /* 次の全部の見直しで送る */ } };
+  // 用語集の書き換えから「古い訳語→新しい訳語」を見つける
+  function glossDiff(oldTxt, newTxt) {
+    const map = t => new Map(String(t || '').split('\n').map(l => l.trim().match(/^([^=＝]+?)\s*[=＝]\s*(.+)$/)).filter(Boolean).map(m => [m[1].trim(), m[2].trim()]));
+    const a = map(oldTxt), b = map(newTxt), out = [];
+    for (const [k, v] of b) { const o = a.get(k); if (o && o !== v && o.length >= 2) out.push([o, v]); }
+    return out;
+  }
+  // 置き換えの欄に足す（同じ「間違い」がもうあれば、正しい方を新しくする）
+  function replAdd(txt, add) {
+    const lines = String(txt || '').split('\n').filter(l => l.trim());
+    for (const [a, b] of add) {
+      const i = lines.findIndex(l => { const m = replPairs(l)[0]; return m && m[0] === a; });
+      const ln = a + '→' + b;
+      if (i >= 0) lines[i] = ln; else lines.push(ln);
+    }
+    return lines.join('\n');
+  }
+  // 送る用語集：この作品の用語集＋全作品共通の用語集のうち、訳す文に出てくる語だけ（同じ語は作品の方を使う）
+  function glossFor(c, text) {
+    const t = String(text || '');
+    const seen = new Set(), out = [];
+    for (const line of (getWorkGloss() + '\n' + String(c.glossary || '')).split('\n')) {
+      const ln = line.trim();
+      if (!ln) continue;
+      const m = ln.match(/^([^=＝]+?)\s*[=＝]/);
+      if (!m) continue; // 「原語=訳語」の形でない行は送らない
+      const term = m[1].trim();
+      if (!term || seen.has(term)) continue;
+      if (!t.includes(term)) continue;
+      seen.add(term); out.push(ln);
+    }
+    return out.join('\n');
+  }
+  // 名前だけの呼び方（김연준→연준・연준이）を、用語集・メモのフルネームの訳から作って足す（韓国語の3文字の名前だけ）。
+  // AIは名前だけで出てくると漢字を当てがち（연준이→連準）なので、訳し方を先に教える
+  function givenNames(c, text) {
+    if (curLang() !== 'ko' || OUT_X) return '';
+    const t = String(text || ''), out = [], seen = new Set();
+    let raw = '';
+    try { raw = getWorkGloss() + '\n' + String(c.glossary || '') + '\n' + sheetPlain(getSheet()); } catch { return ''; }
+    for (const line of raw.split('\n')) {
+      const m = line.trim().match(/^([가-힣]{3})\s*[=＝]\s*([^｜|]+)/);
+      if (!m) continue;
+      const given = m[1].slice(1), ja = m[2].trim().split(/[・･]/).pop().trim();
+      if (!ja || ja === m[2].trim() || seen.has(given) || /[가-힣]/.test(ja)) continue;
+      // 名前の最後の字にパッチム（終わりの子音）があるかで、付く呼び方が変わる（연준이・연준아／민수야）
+      const last = given.charCodeAt(given.length - 1), batchim = (last - 0xAC00) % 28 !== 0;
+      const calls = batchim ? ['이', '아'] : ['야'];
+      // 「독자（読者）」「지원（支援）」のような普通の言葉と間違えないよう、呼び方の形（〜이・〜아・〜야・〜 씨・〜님）で出てくるときだけ
+      if (!new RegExp(given + '(?:' + [...calls, ' ?씨', '님'].join('|') + ')').test(t)) continue;
+      if (raw.split('\n').some(l => new RegExp('^' + given + '\\s*[=＝]').test(l.trim()))) continue; // 名前だけの行がもうある
+      seen.add(given);
+      out.push(`${given}=${ja}（${m[1]}の名前だけの呼び方。人名として「${calls.map(x => given + x).join('」「')}」「${given} 씨」などで出てきたときは${ja}。普通の言葉として使われているときは関係ない）`);
+    }
+    return out.join('\n');
+  }
+  // 用語集の行を「原語→訳語」の組にする
+  const glossPairs = gl => String(gl || '').split('\n').map(l => l.trim().match(/^([^=＝]+?)\s*[=＝]\s*(.+)$/)).filter(Boolean).map(m => [m[1].trim(), m[2].trim()]);
+  // メモの行の訳語（1つめの欄）が用語集と違えば、用語集の訳語に直す（AIが守らなくても必ずそろう）
+  function glossFix(gl, memo) {
+    const map = new Map(glossPairs(gl).map(([k, v]) => [k.replace(/\s+/g, ''), v]));
+    if (!map.size) return memo;
+    return String(memo || '').split('\n').map(line => {
+      const mk = sheetMark(line), body = sheetStrip(line);
+      const m = body.match(/^([^=＝]+?)\s*([=＝])\s*([^｜]*)(.*)$/);
+      if (!m) return line;
+      const v = map.get(m[1].replace(/\s+/g, ''));
+      if (!v || m[3].trim() === v) return line;
+      return mk + m[1] + m[2] + v + m[4];
+    }).join('\n');
+  }
+  // 訳した段落に、用語集の訳語が入っているか（原文にその語があるのに訳語がない→直したい段落）。
+  // 2文字以下の語は別の言葉の一部と間違えやすいので見ない。「キム・ドクジャ」は「ドクジャ」だけでもよい
+  let glossOffCache = { key: null, pairs: [] };
+  function glossOff(t, src) {
+    if (t == null || !src) return '';
+    let raw = '';
+    try { raw = getWorkGloss() + '\n' + String(cfg().glossary || ''); } catch { return ''; }
+    if (glossOffCache.key !== raw) {
+      const seen = new Set();
+      // 用語に空白がある所だけ、原文の空白のあるなしを問わない（「혹부리 왕」は「혹부리왕」にも当たる）。
+      // 空白を全部消して比べると「이 설화의」が「이설화」（人名）に当たってしまうので、用語に無い空白は飛ばさない
+      const esc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      glossOffCache = { key: raw, pairs: glossPairs(raw).filter(([k]) => { const n = k.replace(/\s+/g, ''); if (seen.has(n) || n.length < 3) return false; seen.add(n); return true; })
+        .map(([k, v]) => [new RegExp(k.trim().split(/\s+/).map(esc).join('\\s*')), v, k]) };
+    }
+    const s = String(src).replace(/<[^>]+>/g, ''), tt = String(t).replace(/<[^>]+>/g, '');
+    for (const [re, v, k] of glossOffCache.pairs) {
+      if (!re.test(s)) continue;
+      const last = v.split(/[・･]/).pop();
+      if (tt.includes(v) || (last.length >= 2 && last !== v && tt.includes(last))) continue;
+      return k;
+    }
+    return '';
+  }
+  // 伏せ字（□など）の割合。原文で字が消えていく演出なのに、訳で□がほとんどない（＝消えた字をAIが補った）段落を見つける
+  const BOX_RE = /[□■▢▯◻◼⬜]/g;
+  const boxRate = t => { const x = String(t || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ''); return x ? (x.match(BOX_RE) || []).length / x.length : 0; };
+  const boxOff = (t, src) => t != null && !!src && boxRate(src) >= 0.15 && boxRate(t) < boxRate(src) * 0.4;
   // メモが上限を超えたら、行の途中ではなく行の区切りで切る（1行まるごと残すか消すか）
   const cutLines = (t, max) => { if (t.length <= max) return t; let o = ''; for (const ln of t.split('\n')) { if ((o ? o.length + 1 : 0) + ln.length > max) break; o += (o ? '\n' : '') + ln; } return o || t.slice(0, max); };
+  // ---------- メモの固定の印 ----------
+  // 行の頭に 🔒：名前（訳語）・性別・一人称（1〜3つめの欄）を固定（話し方の説明は自動で更新される）
+  // 行の頭に 📌：その行をまるごと固定。どちらの印の行も、自動の更新や長さの上限で消えない。
+  // Geminiに頼むだけでなく、更新のあとにスクリプトが前のメモと見比べて必ず元に戻す
+  const SHEET_MARK = /^\s*(📌|🔒)\s*/u;
+  const sheetMark = l => (String(l).match(SHEET_MARK) || [])[1] || '';
+  const sheetStrip = l => String(l).replace(SHEET_MARK, '');
+  const sheetKeyOf = l => sheetStrip(l).split(/[｜|]/)[0].split(/[=＝]/)[0].replace(/\s+/g, ''); // 「김 독자」と「김독자」は同じ人
+  const sheetPlain = t => String(t || '').split('\n').map(sheetStrip).join('\n'); // 訳すときに送る形（印は外す）
+  // 長さの上限：印の行は数えず、必ず残す。印のない行だけ、上から入るだけ残す
+  function cutMemo(t, max) {
+    let used = 0;
+    const out = [];
+    for (const ln of String(t || '').split('\n')) {
+      if (sheetMark(ln)) { out.push(ln); continue; }
+      if (used + ln.length + 1 > max) continue;
+      used += ln.length + 1; out.push(ln);
+    }
+    return out.join('\n').trim();
+  }
+  // 自動の更新のあと、印の行を前のメモどおりに戻す（📌は行まるごと、🔒は1〜3つめの欄）。消された印の行は戻す。同じ人の行は1つにまとめる
+  function keepLocks(old, next) {
+    const pin = new Map(), lock = new Map();
+    for (const ln of String(old || '').split('\n')) {
+      const m = sheetMark(ln), k = sheetKeyOf(ln);
+      if (!m || !k) continue;
+      if (m === '📌') pin.set(k, ln.trim()); else lock.set(k, sheetStrip(ln).trim());
+    }
+    const seen = new Set(), out = [];
+    for (const raw of String(next || '').split('\n')) {
+      const ln = sheetStrip(raw).trim(), k = sheetKeyOf(ln);
+      if (!ln) continue;
+      if (k && k !== '地の文') { if (seen.has(k)) continue; seen.add(k); }
+      if (pin.has(k)) { out.push(pin.get(k)); continue; }
+      if (lock.has(k)) {
+        const of = lock.get(k).split('｜'), f = ln.split('｜');
+        for (let i = 0; i < Math.min(3, of.length); i++) f[i] = of[i];
+        out.push('🔒' + f.join('｜'));
+        continue;
+      }
+      out.push(ln);
+    }
+    for (const [k, ln] of pin) if (!seen.has(k)) out.push(ln);
+    for (const [k, ln] of lock) if (!seen.has(k)) out.push('🔒' + ln);
+    return out.join('\n');
+  }
   const getSheet = () => {
     let v = GM_getValue(sheetKey(), '');
     if (!v) { // 前のバージョンの保存場所から引き継ぐ
@@ -1560,7 +1914,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     const k = base + '@' + prov() + (OUT_X ? '#' + OUT_LANG : '');
     if (!legacyDone.has(k)) {
       legacyDone.add(k);
-      if (GM_getValue(k, null) == null) { const old = GM_getValue(base, null); if (old != null) KZ_SET(k, old); }
+      if (GM_getValue(k, null) == null) { const old = GM_getValue(base, null); if (old != null) GM_setValue(k, old); }
     }
     return k;
   }
@@ -1597,7 +1951,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     for (const line of String(old || '').split('\n')) {
       const f = line.split('｜');
       if (f.length < 3 || f[1].trim() === '用語') continue;
-      const key = f[0].split(/[=＝]/)[0].trim();
+      const key = sheetKeyOf(line);
       const p = f[2].trim();
       if (key && p && !/^[?？]$/.test(p)) pron.set(key, f[2]);
     }
@@ -1605,7 +1959,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     return String(next || '').split('\n').map(line => {
       const f = line.split('｜');
       if (f.length < 3 || f[1].trim() === '用語') return line;
-      const key = f[0].split(/[=＝]/)[0].trim();
+      const key = sheetKeyOf(line);
       if (!pron.has(key) || f[2].trim() === pron.get(key).trim()) return line;
       f[2] = pron.get(key);
       return f.join('｜');
@@ -1622,7 +1976,8 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     }
     if (!c.autoSheet || !trText.trim()) return;
     const k = sheetKey(), old = GM_getValue(k, '');
-    const user = OUT_ZH ? `【当前笔记】\n${old || '（无）'}\n\n【本章原文】\n${src.slice(0, 30000)}\n\n【本章译文】\n${trText.slice(0, 30000)}\n\n`
+    const gl = glossFor(c, src); // この話に出てくる用語集の語（メモもこの訳語で書く）
+    const user0 = OUT_ZH ? `【当前笔记】\n${old || '（无）'}\n\n【本章原文】\n${src.slice(0, 30000)}\n\n【本章译文】\n${trText.slice(0, 30000)}\n\n`
       + `请根据本章译文实际采用的译法更新笔记，并输出完整笔记。\n`
       + `人物每行一个：“原文=中文译名｜性别｜说话方式・称呼・关系”；术语：“原文=中文｜术语｜简短说明”。\n`
       + `只写登场人物和反复出现的专有名词，最多50行。已有条目如无矛盾不要改动。只输出笔记内容。` : OUT_EN ? `[Current notes]\n${old || '(none)'}\n\n[Original of this chapter]\n${src.slice(0, 30000)}\n\n[Translation of this chapter]\n${trText.slice(0, 30000)}\n\n`
@@ -1633,15 +1988,19 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
       + `人物は1行に「原語=訳語｜性別｜一人称｜話し方・呼び方・関係」、用語は「原語=訳語｜用語｜短い説明」。\n`
       + `「地の文=」で始まる行があれば、そのままいちばん上に残す（書き換えない・消さない）。\n`
       + `すでにメモにある人物の一人称（3つめの欄）は、書き換えない。\n`
+      + `行の頭に「📌」がある行は、一字も変えずにそのまま書く。「🔒」がある行は、1〜3つめの欄（訳語・性別・一人称）を変えずに印も残す。\n`
+      + (curLang() === 'zh' ? (ZH_NAMES_MEMO[c.zhNames] || ZH_NAMES_MEMO.kanji) + `今のメモの人名の訳語がこの書き方と違えば、この書き方に直す。\n` : '')
       + (curLang() === 'ko' ? `一人称は原文の言葉ごとに書く（例：나=俺／저=僕）。1つの言葉には訳を1つだけ書く（「나=俺、僕」のように2つ並べない。いちばんよく使う方を1つ選ぶ）。原文で나と저（우리と저희）を使い分ける人物は両方書き、片方しか使わない人物はその1つだけ書く。\n` : '')
       + `話し方は「タメ口」「敬語」と決めつけず、相手ごとに書く（例：ユハンには敬語、弟にはタメ口）。誰に対しても同じときだけ1語でよい。\n`
       + `1人1行・120字くらいまで。話し方は相手（またはグループ）ごとに「敬語／丁寧語／タメ口」とその種類（落ち着いた・親しげな・乱暴な など）、呼び方（二人称・呼び名）を書く。その人らしい語尾は1〜2個だけ書き（例：〜ないのか？、〜でしょ）、たくさん並べない。使わない言い方がはっきりしていれば書く（例：荒い言葉（〜ねえ）は使わない）。肩書き・異名は1〜2個まで。長すぎる既存の項目は、訳名・一人称・呼び方を変えずに短くまとめ直す。\n`
       + `登場人物と繰り返し出る固有名詞だけ、最大50行・全体で5000字以内。既存の項目は矛盾がない限り変えない（短くまとめ直すのはよい）。メモ本文のみ出力。`;
+    // 用語集の語は、訳文の訳し方ではなく用語集の訳語でメモに書く（訳し間違いがメモに入って次の話に広がらないように）
+    const user = gl ? (OUT_ZH ? `【术语表（笔记中的译名必须与此一致）】\n${gl}\n\n` : OUT_EN ? `[Glossary (use exactly these names in the notes)]\n${gl}\n\n` : `【用語集（メモの訳語は必ずこれに合わせる。訳文と違っていても用語集が正しい）】\n${gl}\n\n`) + user0 : user0;
     try {
-      const sm = c.sheetModel.trim() || SHEET_MODELS[c.provider];
+      const sm = c.sheetModel.trim() || (c.provider === 'claude' ? await newestHaiku(c) : SHEET_MODELS[c.provider]);
       const models = sm ? [sm, ...modelList(c)] : modelList(c); // 安いモデルが使えなければ翻訳用のモデルで
       const res = await withRetry(m => llm(c, OUT_ZH ? `你是一名编辑，负责维护将${LZ().novel}翻译成中文所用的人物和术语笔记。` : OUT_EN ? `You are an editor who maintains character and term notes for translating ${LE().novel} into English.` : `あなたは${L().novel}を日本語に訳すための人物・用語メモを管理する編集者です。`, user, m), models, () => {});
-      const sheet = cutLines(keepPronouns(old, res.replace(/^```\w*\n?|```$/g, '').trim()), 6000);
+      const sheet = cutMemo(keepLocks(old, glossFix(gl, keepPronouns(old, res.replace(/^```\w*\n?|```$/g, '').trim()))), 6000);
       if (sheet) GM_setValue(k, sheet);
     } catch { /* メモの更新に失敗しても翻訳には影響しない */ }
   }
@@ -1649,15 +2008,19 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   // ctx：その話の中で毎回同じ部分（キャッシュされる）／msg：塊ごとに変わる部分
   function buildUser(c, whole, ref, refLabel, body, wholeLabel) {
     let user = `【ページタイトル】${pageTitle()}\n\n`;
-    if (c.instructions.trim()) user += `【追加の指示（必ず従う。作品名の指定がある行は、ページタイトルが一致する作品にだけ適用）】\n${c.instructions.trim()}\n\n`;
+    const ins = (curLang() === 'zh' ? (c.instructionsZh || '') : (c.instructions || '')).trim(); // 中国語のサイトは中国語用の指示
+    if (ins) user += `【追加の指示（必ず従う。作品名の指定がある行は、ページタイトルが一致する作品にだけ適用）】\n${ins}\n\n`;
     const sn = styleOf(c).note;
     if (sn) user += `【訳し方（必ず従う）】\n${sn}\n\n`;
-    if (c.glossary.trim()) user += `【用語集（原語=訳語）】\n${c.glossary.trim()}\n\n`;
-    const sheet = getSheet();
+    // 用語集は、この話（原文全体があればそれ、なければ今回の部分）に出てくる語だけ。分けて送っても毎回同じ内容になるので、キャッシュも効く
+    const glText = (whole || '') + '\n' + (body || '');
+    const gl = [glossFor(c, glText), givenNames(c, glText)].filter(Boolean).join('\n');
+    if (gl) user += `【用語集（原語=訳語。最優先：作品メモ・前の訳文と違っても、必ずこの訳語を使う。『』［］【】の中でも同じ）】\n${gl}\n\n`;
+    const sheet = sheetPlain(getSheet()).trim(); // 固定の印は外して送る
     const ni = narrInfo();
     if (ni.strict) user += `【地の文の一人称（最優先・必ず守る）】\n台詞（「」“”などの中や、—で始まる行）の外の地の文では、「나・내」は必ず「${ni.pron}」と訳す（複数の「우리」は「${ni.pron}たち」）。前の訳文や、語り手がほかの人物の体にいることに引っぱられない。台詞の中の一人称は、話している人物のメモに合わせる。\n\n`;
     else if (ni.line) user += `【地の文の一人称（最優先・必ず守る）】\n台詞（「」“”などの中や、—で始まる行）の外の地の文の「나・내」は、次に合わせて訳す：${ni.line}\n前の訳文や、語り手がほかの人物の体にいることに引っぱられない。台詞の中の一人称は、話している人物のメモに合わせる。\n\n`;
-    if (sheet) user += `【この作品の人物・用語メモ（訳語・一人称・呼び方はこれに合わせる。${curLang() === 'ko' ? '一人称が「나=俺／저=僕」（「、」区切りでも同じ）のように原文の言葉ごとに書いてある人物は、その人物の台詞でも、その人物が語り手の地の文でも、原文が나（우리）なら나の訳、저（저희）なら저の訳を使う。1つの言葉に訳が2つ以上書いてあるとき（「나=俺、僕」など）は、最初の1つだけを使う。' : ''}ただし敬語かタメ口かは、メモではなく毎回原文の言い方に合わせる。例：韓国語の습니다体は丁寧語。요で終わる해요体も丁寧語なので、柔らかめの「です・ます」（〜ですよ、〜ますね）にして「〜だよ」「〜じゃん」にはしない。반말はタメ口）】\n${sheet}\n\n`;
+    if (sheet) user += `【この作品の人物・用語メモ（訳語・一人称・呼び方はこれに合わせる。ただし用語集にある語は用語集の訳語を使う。${curLang() === 'ko' ? '一人称が「나=俺／저=僕」（「、」区切りでも同じ）のように原文の言葉ごとに書いてある人物は、その人物の台詞でも、その人物が語り手の地の文でも、原文が나（우리）なら나の訳、저（저희）なら저の訳を使う。1つの言葉に訳が2つ以上書いてあるとき（「나=俺、僕」など）は、最初の1つだけを使う。' : ''}ただし敬語かタメ口かは、メモではなく毎回原文の言い方に合わせる。例：韓国語の습니다体は丁寧語。요で終わる해요体も丁寧語なので、柔らかめの「です・ます」（〜ですよ、〜ますね）にして「〜だよ」「〜じゃん」にはしない。반말はタメ口）】\n${sheet}\n\n`;
     const tail = prevTail();
     if (tail) user += `【この作品の前に読んだ話の最後の訳文（話の続きとして、文体・呼称・一人称をそろえる。ただし一人称は、人物・用語メモに書いてあればメモを優先し、ここと違っていてもメモに合わせる。ここは訳さない）】\n${tail}\n\n`;
     if (whole) user += `【${wholeLabel || 'この話の原文全体'}（文脈把握用。ここは訳さない）】\n${whole}\n\n`;
@@ -1675,7 +2038,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   // サイトごとの本文の入れ物（見つからなければ自動で探す）
   const SITE_BODY = [
     [/(^|\.)jjwxc\.(net|com)$/, 'div.noveltext, #novelbody, .noveltext, #content'],
-    [/(^|\.)qidian\.com$/, 'main.content, .read-content.j_readContent, #r-content, .chapter-content, .content'], // 起点中文網（PC・スマホ・旧版）
+    [/(^|\.)qidian\.com$/, 'main, .read-content.j_readContent, #r-content, .chapter-content'], // 起点中文網（PC・スマホ・旧版）。章ごとの本文の入れ物
     [/(^|\.)(archiveofourown\.org|ao3\.org)$/, '#workskin, #chapters'], // AO3：題名・あらすじ・前書き・本文・後書き
     [/(^|\.)postype\.com$/, '#post-content, .post-content'], // Postype：投稿の本文（おすすめ投稿やコメントは入れない）
   ];
@@ -1758,7 +2121,43 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   let lastText = '', lastHref = '';
   let copyCtx = null; // 上書きモードのとき：ページの並びどおりにコピーを組み立てるための情報
   // 話の見分けはアドレスの「?」「#」より前だけで行う（読み進めると末尾が変わるサイトがあるため）
-  const pageId = () => location.host + location.pathname + (mark().kztlEp ? '#' + mark().kztlEp : '');
+  // 起点のスマホ版は1ページに何章も続けて出る。訳す・保存するのは「訳」を押したときに画面に出ていた1章だけ（qdCur）
+  let qdCur = null;
+  const qdPaths = new WeakMap();
+  const QD_SEL = 'main, .read-content.j_readContent, #r-content, .chapter-content';
+  function qdChapters() {
+    const all = [...document.querySelectorAll(QD_SEL)].filter(e => ko(e.textContent) > 0);
+    return all.filter(e => !all.some(o => o !== e && o.contains(e)));
+  }
+  // 画面にいちばん大きく出ている章
+  function qdPick() {
+    let best = null, bv = -1;
+    for (const e of qdChapters()) {
+      const r = e.getBoundingClientRect();
+      const v = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+      if (v > bv) { bv = v; best = e; }
+    }
+    return best;
+  }
+  // 章の住所：本のID＋章のID（見つからなければ章の書き出しから作る）。一度決めたら変えない（訳したあとの文字で変わらないように）
+  function qdPathOf(e) {
+    if (qdPaths.has(e)) return qdPaths.get(e);
+    const book = (location.pathname.match(/\/chapter\/(\d+)/) || [])[1] || location.pathname;
+    let cid = '';
+    for (let x = e; x && x.nodeType === 1 && !cid; x = x.parentElement) {
+      const m = String(x.id || '').match(/\d{5,}/) || Object.values(x.dataset || {}).join(' ').match(/\b\d{6,}\b/);
+      if (m) cid = m[0];
+      if (x === document.body) break;
+    }
+    if (!cid) cid = 'h' + hash((e.textContent || '').replace(/\s+/g, '').slice(0, 300));
+    const p = '/chapter/' + book + '/' + cid + '/';
+    qdPaths.set(e, p);
+    return p;
+  }
+  const qdOn = () => isQidian() && qdCur && qdCur.isConnected;
+  const pagePath = () => (qdOn() ? qdPathOf(qdCur) : location.pathname);
+  const pageLoc = () => (qdOn() ? qdPathOf(qdCur) : location.pathname + location.search);
+  const pageId = () => location.host + pagePath() + (mark().kztlEp ? '#' + mark().kztlEp : '');
   function setLast(t) { lastText = t || ''; lastHref = pageId(); ui.canCopy(!!lastText); }
   function copyText() {
     if (!EXPORT_OK) return;
@@ -1811,9 +2210,9 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   function boxOf(e, all) {
     try {
       let el = e;
-      for (let i = 0; i < 6 && el && el.nodeType === 1 && el !== document.body && el !== document.documentElement; i++, el = bxUp(el)) {
+      for (let i = 0; i < 10 && el && el.nodeType === 1 && el !== document.body && el !== document.documentElement; i++, el = bxUp(el)) {
         const cs = getComputedStyle(el);
-        const side = d => { const w = parseFloat(cs['border' + d + 'Width']) || 0, c = bxRgba(cs['border' + d + 'Color']); return w >= 1 && cs['border' + d + 'Style'] !== 'none' && cs['border' + d + 'Style'] !== 'hidden' && c && c[3] > 0.2 ? c : null; };
+        const side = d => { const w = parseFloat(cs['border' + d + 'Width']) || 0, c = bxRgba(cs['border' + d + 'Color']); return w >= 0.4 && cs['border' + d + 'Style'] !== 'none' && cs['border' + d + 'Style'] !== 'hidden' && c && c[3] > 0.2 ? c : null; };
         const sides = ['Top', 'Right', 'Bottom', 'Left'].map(side);
         const border = sides.every(Boolean) ? sides[0] : null;
         const bg = bxRgba(cs.backgroundColor);
@@ -1836,13 +2235,15 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
           }
         }
         if (!fill && !border) continue;
+        if (i >= 6 && !border) return null; // 遠い入れ物は、四辺の線があるときだけ
         // 本文全体の入れ物（たくさんの段落を含むもの）は囲みにしない
         let n = 0;
         for (const x of all) if (x && el.contains(x)) n++;
         const rc = el.getBoundingClientRect();
         // 画面の段落がぜんぶ入っていても、画面より小さい箱なら囲み（ページめくりで、その画面に囲みしかないとき）
         if (n > 12 || (n >= 4 && n === all.length && (rc.width >= innerWidth * 0.9 || rc.height >= innerHeight * 0.8))) return null;
-        if (rc.height > innerHeight * 1.6 || (rc.height > innerHeight * 0.8 && rc.width > innerWidth * 0.9)) return null; // 画面いっぱいの入れ物
+        // 四辺に線がある枠は、縦に長くても枠（画面の横幅いっぱいのものだけ除く）
+        if (border ? rc.height > innerHeight * 3 || (rc.height > innerHeight * 0.8 && rc.width > innerWidth * 0.98) : rc.height > innerHeight * 1.6 || (rc.height > innerHeight * 0.8 && rc.width > innerWidth * 0.9)) return null; // 画面いっぱいの入れ物
         // 囲みの中の文字の色と、囲みの内側の余白（文字の大きさに対する割合。イカ墨ノベルで同じ大きさの箱にするため）
         const extra = {};
         try {
@@ -1854,7 +2255,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
           const emb = v => Math.max(0, Math.min(3, Math.round(v / fs * 100) / 100));
           const sw = ['Top', 'Right', 'Bottom', 'Left'].map(d => {
             const w = parseFloat(cs['border' + d + 'Width']) || 0, st = cs['border' + d + 'Style'], c = bxRgba(cs['border' + d + 'Color']);
-            return w >= 1 && st !== 'none' && st !== 'hidden' && c && c[3] > 0.2 ? [emb(w), bxHex(c)] : null;
+            return w >= 0.4 && st !== 'none' && st !== 'hidden' && c && c[3] > 0.2 ? [emb(w), bxHex(c)] : null;
           });
           // 箱の上下にくっついた、文字のない色の帯（黒い棒など）も線として拾う
           const barOf = (n, top, inside) => {
@@ -2048,7 +2449,9 @@ ${bodyHtml}
       gaps.push(a.height > 0 && b.height > 0 && b.top >= a.bottom - 2 ? b.top - a.bottom : null);
     }
     const valid = gaps.filter(g => g != null).sort((x, y) => x - y);
-    const useRects = valid.length >= Math.max(1, gaps.length * 0.6);
+    // 起点：段落ごとに大きく空けて見せるサイト。段落コメントの吹き出し（訳さない）の分の空きは空行にしない
+    const qdSpaced = isQidian();
+    const useRects = !qdSpaced && valid.length >= Math.max(1, gaps.length * 0.6);
     let g0 = 0, pitch = 1;
     if (useRects) {
       g0 = valid[Math.floor(valid.length / 4)]; // ふつうの段落間の空き（空行のある所より小さい側を採用）
@@ -2068,7 +2471,7 @@ ${bodyHtml}
       if (x.empty) { emptyRun++; continue; }
       let blanks = 0;
       if (li > 0) {
-        blanks = emptyRun;
+        blanks = qdSpaced ? Math.max(1, emptyRun) : emptyRun;
         // 空の段落（空行）があれば、その数より少なくしない
         if (useRects && gaps[li - 1] != null) blanks = Math.max(emptyRun, Math.round((gaps[li - 1] - g0) / pitch));
       }
@@ -2113,6 +2516,7 @@ ${bodyHtml}
         const tag = ch.tagName;
         if (tag === 'BR') { out += '<br>'; continue; }
         if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+        if (qdBadge(ch)) continue;
         if (onKzNovel() && ch.classList) { // イカ墨ノベルの単語帳の下線・単語メモの印は、原文の装飾として写さない
           if (KZN_SKIP.some(c => ch.classList.contains(c))) continue;
           if (KZN_PLAIN.some(c => ch.classList.contains(c))) { out += walk(ch, base); continue; }
@@ -2180,7 +2584,7 @@ ${bodyHtml}
     await prepBodies(cfg(), [el]);
     const paras = el.innerText.split(/\n+/).map(s => s.trim()).filter(Boolean);
     const src = paras.join('\n\n');
-    const key = tagged('cache:' + hash(location.pathname + location.search + src));
+    const key = tagged('cache:' + hash(pageLoc() + src));
 
     const cached = !force && GM_getValue(key);
     if (cached) { const cc = cleanBlock(cached); ui.render(cc); setLast(cc); return ui.status(`保存済みの${provName()}版の訳を表示中`); }
@@ -2264,7 +2668,16 @@ ${bodyHtml}
       const rest = parts.slice(1).join(' → ');
       if (ko(rest) < ko(parts[0]) / 2) t = rest.trim();
     }
-    return t;
+    return sameBox(replFix(t), src);
+  }
+  // 伏せ字の記号を原文にそろえる：原文が1種類（■だけ等）なのに訳で別の記号（□）になっていたら、原文の記号に置き換える
+  function sameBox(t, src) {
+    if (!src || !t) return t;
+    const kinds = x => new Set(String(x).match(BOX_RE) || []);
+    const ks = kinds(src);
+    if (ks.size !== 1) return t;
+    const want = [...ks][0];
+    return kinds(t).size ? t.replace(BOX_RE, want) : t;
   }
   // 崩れた装飾の目印（<2/ や </t3 など）は文字として出さずに消す。正しい目印・<3 のような顔文字・<スキル> のようなかっこは残す
   function dropBrokenTags(t) {
@@ -2291,7 +2704,7 @@ ${bodyHtml}
   function narratorPron() {
     if (!narrNow.name || narrNow.href !== location.href) return '';
     const nm = narrNow.name;
-    for (const line of String(getSheet() || '').split('\n')) {
+    for (const line of sheetPlain(getSheet()).split('\n')) {
       const f = line.split(/[｜|]/);
       if (f.length < 3) continue;
       const eq = f[0].split(/[=＝]/);
@@ -2367,6 +2780,7 @@ ${bodyHtml}
         const tag = ch.tagName;
         if (tag === 'BR' || tag === 'WBR') { out += ' '; continue; }
         if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+        if (qdBadge(ch)) continue;
         // イカ墨ノベルの単語帳の下線（.kw）は装飾ではないので、ただの文字として送る。単語メモの印は訳す文字に入れない
         if (onKzNovel() && ch.classList) {
           if (KZN_SKIP.some(c => ch.classList.contains(c))) continue;
@@ -2614,7 +3028,7 @@ ${bodyHtml}
     if (narrMemo.v && now - narrMemo.at < 2000) return narrMemo.v;
     let v = { pron: '', line: '', strict: false };
     try {
-      const sh = String(getSheet() || '');
+      const sh = sheetPlain(getSheet());
       let m = sh.match(/^\s*地の文\s*[=＝]\s*(.+)$/m);
       if (m) {
         const rest = m[1].trim();
@@ -2630,7 +3044,8 @@ ${bodyHtml}
   // 確かめるときの地の文の一人称：「地の文=俺」があればそれ。例外つきの書き方なら確かめない。なければ、Geminiが書いた語り手のメモの一人称
   const narrPron = () => { const i = narrInfo(); if (i.strict) return i.pron; if (i.line) return ''; return narratorPron(); };
   const NARR_SRC = /(^|[^가-힣])(나는|나도|나를|나의|나만|나와|나에게|나한테|내가|내게|내\s)/;
-  const QUOTE_START = /^\s*[“"「『‘'—–]/;
+  // 台詞・メッセージで始まる文は地の文ではない（【】［］〈〉《》〔〕などの、人外・システムの台詞も）
+  const QUOTE_START = /^\s*[“"「『‘'—–【［\[〈《〔<＜(（]/;
   // 地の文で原文が「나는／내가…」なのに、訳が「私」で決めた一人称がない
   const pronounOff = (t, src) => {
     const n = narrPron();
@@ -2644,17 +3059,71 @@ ${bodyHtml}
   const JA_KO = /[\u3040-\u30FF\u4E00-\u9FFF][\uAC00-\uD7A3]|[\uAC00-\uD7A3][\u3040-\u30FF\u4E00-\u9FFF]/;
   const strayKo = (t, src) => t != null && !OUT_X && curLang() === 'ko' && JA_KO.test(stripTags(String(src ? dropGlitch(t, src) : t)));
   // 前の訳より今度の訳のほうがよいか（韓国語が少ない、または同じでずれ・1文字の漏れが直った）
-  const betterTr = (t, old, src) => old == null || leftIn(t, src) < leftIn(old, src) || (leftIn(t, src) <= leftIn(old, src) && ((oddLen(old, src) && !oddLen(t, src)) || (strayKo(old, src) && !strayKo(t, src) && !oddLen(t, src)) || (pronounOff(old, src) && !pronounOff(t, src) && !oddLen(t, src))));
+  const betterTr = (t, old, src) => old == null || leftIn(t, src) < leftIn(old, src) || (leftIn(t, src) <= leftIn(old, src) && ((oddLen(old, src) && !oddLen(t, src)) || (strayKo(old, src) && !strayKo(t, src) && !oddLen(t, src)) || (pronounOff(old, src) && !pronounOff(t, src) && !oddLen(t, src)) || (glossOff(old, src) && !glossOff(t, src) && !oddLen(t, src) && !strayKo(t, src) && !pronounOff(t, src)) || (boxOff(old, src) && !boxOff(t, src) && !strayKo(t, src))));
   // 韓国語が残っている（または訳が抜けた・ずれた・1文字漏れた）段落か
-  const needsFix = (t, src) => t == null || leftIn(t, src) > 0 || oddLen(t, src) || strayKo(t, src) || pronounOff(t, src);
+  const needsFix = (t, src) => t == null || leftIn(t, src) > 0 || oddLen(t, src) || strayKo(t, src) || pronounOff(t, src) || !!glossOff(t, src) || boxOff(t, src);
+  // 直したい理由（お知らせと印に出す）
+  const fixWhy = (t, src) => t == null ? '訳なし' : leftIn(t, src) > 0 ? L().name : strayKo(t, src) ? '1文字漏れ' : oddLen(t, src) ? '長さ' : pronounOff(t, src) ? '一人称' : glossOff(t, src) ? '用語' : boxOff(t, src) ? '伏せ字' : '';
+  // 「◯段落は韓国語のまま」：理由がみんな韓国語・訳なしならそのまま。ほかの理由があれば中身を書く（例：直したい段落9個：一人称7・長さ2）
+  function badMsg(tr, srcs) {
+    const cnt = {};
+    let n = 0;
+    tr.forEach((t, i) => { const w = fixWhy(t, srcs[i]); if (w) { n++; cnt[w] = (cnt[w] || 0) + 1; } });
+    const other = Object.keys(cnt).filter(k => k !== L().name && k !== '訳なし');
+    if (!other.length) return `${n}段落は${L().name}のまま`;
+    return `直したい段落${n}個：` + Object.entries(cnt).map(([k, v]) => `${k === '訳なし' ? '訳なし' : k === L().name ? k + 'のまま' : k}${v}`).join('・');
+  }
+  // 直したい段落に印（オレンジの点線）。押すと理由が出る
+  function markBad(els, tr, srcs) {
+    for (const e of document.querySelectorAll('[data-kztl-why]')) { e.removeAttribute('data-kztl-why'); e.style.outline = ''; e.removeAttribute('title'); }
+    els.forEach((e, i) => {
+      const w = fixWhy(tr[i], srcs[i]);
+      if (!w || !e.isConnected) return;
+      e.dataset.kztlWhy = w; e.title = '直したい理由：' + (w === '長さ' ? '訳の長さが原文と合わない（抜け・ずれかも）' : w === '一人称' ? '地の文の一人称がメモと違う' : w === '用語' ? '用語集の訳語が入っていない（' + glossOff(tr[i], srcs[i]) + '）' : w === '伏せ字' ? '原文の□（消えた字）が、訳では補われている' : w === '1文字漏れ' ? '韓国語が1文字まじっている' : w === '訳なし' ? '訳がない' : L().name + 'が残っている');
+      e.style.outline = '2px dotted #e8913a'; e.style.outlineOffset = '2px';
+    });
+  }
 
+  // 1回目の送信で、まとめて訳せなかったときの理由（お知らせに出す）
+  let chunkFail = null;
+  // Geminiが途中で止めた・通信が切れたときの理由（日本語で）
+  const stopWhy = m => /RECITATION/.test(m) ? '途中で止められた：既存の本の文章に似ているとGeminiが判断（RECITATION）'
+    : /SAFETY|PROHIBITED|BLOCKLIST|SPII/.test(m) ? '途中で止められた：Geminiの安全フィルター（' + m.replace(/^BLOCKED:\s*/, '') + '）'
+    : /refusal \(copyright\)/.test(m) ? 'Claudeに断られた（著作権が理由）'
+    : /refusal/.test(m) ? 'Claudeに断られた（Geminiのキーも入れておくと、断られた部分だけGeminiで訳します）'
+    : /^CUT/.test(m) ? '途中で通信が切れた（' + m.replace(/^CUT:\s*/, '') + '）。届いた所までは使いました'
+    : '途中で止められた（' + m.replace(/^BLOCKED:\s*/, '') + '）';
+  const failWhy = () => chunkFail ? (chunkFail.label ? chunkFail.label : chunkFail.err ? 'エラー: ' + chunkFail.err : `返事が読み取れなかった：「${chunkFail.head.replace(/\s+/g, ' ').slice(0, 60)}」`) : '';
   // 韓国語が残った段落だけ、小さく分けて最大2回まで訳し直す
   async function fixLeftovers(c, els, srcs, tr, whole, ref, skip) {
     let err = null;
     for (let round = 1; round <= 2; round++) {
       const redo = srcs.map((_, i) => i).filter(i => !skip.has(i) && needsFix(tr[i], srcs[i]));
       if (!redo.length) break;
-      ui.toast(`${L().name}が残った${redo.length}段落を自動で訳し直し中…${round > 1 ? '（2回目）' : ''}`);
+      // ほとんど訳せていない（1回目の送信が失敗した）とき：「残り」の直しではなく、訳せなかった所をふつうにもう一度訳す。
+      // 小さく分けて毎回原文全体を付けると、全文を何回も送ることになり高くつくので、ふつうの大きさで、原文全体は付けずに送る
+      const big = redo.length >= 30 && redo.length >= srcs.length * 0.5;
+      if (big) {
+        const why = failWhy();
+        if (round > 1) { ui.toast(`訳せない段落が${redo.length}個残りました${why ? '（' + why + '）' : ''}。時間をおいて「その段落だけ直す」を試してください`, 10000); break; }
+        ui.toast(`1回目の送信で${redo.length}段落が訳せなかったので、もう一度送ります${why ? '（' + why + '）' : ''}`, 8000);
+        const groups = makeChunks(redo.map(i => srcs[i].length), chunkOf(c), false).map(g => g.map(j => redo[j]));
+        for (const ids of groups) {
+          const done = tr.map((t, i) => (t != null && !needsFix(t, srcs[i]) && i < ids[0] ? stripTags(t) : null)).filter(t => t != null);
+          const user = buildUser(c, '', done.slice(-8).join('\n\n'), '直前までの訳文の末尾', ids.map(i => `[[${i + 1}]] ${srcs[i]}`).join('\n\n'));
+          try {
+            const res = await withRetry(mm => llm(c, sysNum(), user, mm), modelList(c), (...a) => ui.toast(waitMsg(...a)));
+            const m = parseNum(res);
+            const got = ids.filter(i => m.has(i + 1)).length;
+            if (got < ids.length * 0.5) chunkFail = { err: '', head: String(res || '') };
+            for (const i of ids) if (m.has(i + 1)) { const t = clean(m.get(i + 1), srcs[i]); if (t && betterTr(t, tr[i], srcs[i])) tr[i] = t; }
+          } catch (e) { err = e; chunkFail = { err: e.message, head: '' }; }
+          applyTr(els, tr);
+        }
+        continue;
+      }
+      const onlyKo = redo.every(i => { const w = fixWhy(tr[i], srcs[i]); return w === L().name || w === '訳なし'; });
+      ui.toast(onlyKo ? `${L().name}が残った${redo.length}段落を自動で訳し直し中…${round > 1 ? '（2回目）' : ''}` : `直したい${redo.length}段落を自動で訳し直し中（${badMsg(redo.map(i => tr[i]), redo.map(i => srcs[i])).replace(/^直したい段落\d+個：/, '')}）…${round > 1 ? '（2回目）' : ''}`);
       const groups = makeChunks(redo.map(i => srcs[i].length), Math.min(chunkOf(c), 3000)).map(g => g.map(j => redo[j]));
       await pool(Math.max(1, +c.parallel || 1), groups.length, async g => {
         const ids = groups[g];
@@ -2732,7 +3201,7 @@ ${bodyHtml}
   const liveQueue = new Map();  // 原文 → 要素（訳待ち）
   const groupIds = new WeakMap();
   let groupSeq = 0;
-  const liveKey = () => tagged('live:' + location.host + location.pathname);
+  const liveKey = () => tagged('live:' + location.host + pagePath());
   const liveSave = () => { try { if (liveData) GM_setValue(liveData.key || liveKey(), liveData); } catch { /* 保存できなくても続ける */ } };
 
   function groupOf(el) {
@@ -3212,6 +3681,20 @@ ${bodyHtml}
 
   const elSrc = new WeakMap(); // 差し替えた要素 → 元の原文（場面の記録用）
   let curSrc = null;
+  // 改行で区切られた段落（枠の中の「[…]<br>[…]」など）：訳も同じ数に分けられるときは、同じ所で分ける。分けられなければ null
+  function splitLikeSrc(srcs, t) {
+    t = String(t || '').trim();
+    if (srcs.length < 2 || /<\/?t\d/.test(t)) return null;
+    if (srcs.every(x => /^\[[^\]]*\]$/.test(x.trim()))) {
+      const g = t.match(/[\[［【][^\]］】]*[\]］】]/g) || [];
+      return g.length === srcs.length && g.join('').replace(/\s/g, '') === t.replace(/\s/g, '') ? g : null;
+    }
+    const units = x => x.trim().match(/[^.!?…。！？]+(?:[.!?…。！？]+[”’"'」』)）\]］]*|$)/g) || [];
+    const ns = srcs.map(x => units(x).length), u = units(t);
+    if (ns.some(n => !n) || ns.reduce((a, b) => a + b, 0) !== u.length || u.join('').replace(/\s/g, '') !== t.replace(/\s/g, '')) return null;
+    let k = 0;
+    return ns.map(n => u.slice(k, k += n).join('').trim());
+  }
   function applyText(el, t, src) {
     curSrc = src || null;
     if (t == null || !el.isConnected) return;
@@ -3236,6 +3719,7 @@ ${bodyHtml}
       const textNodes = nodes.filter(n => n.nodeValue.trim());
       let parts = (segs.get(id) || []).filter(x => x.trim());
       if (id === 0 && leftover) parts = parts.concat(leftover);
+      if (id === 0 && slots.size === 1 && parts.length === 1 && textNodes.length > 1 && el.querySelector('br')) parts = splitLikeSrc(textNodes.map(n => textOrig.get(n) || n.nodeValue), parts[0]) || parts;
       textNodes.forEach((n, i) => {
         if (!textOrig.has(n)) textOrig.set(n, n.nodeValue);
         let v = i < parts.length ? parts[i] : '';
@@ -3290,10 +3774,11 @@ ${bodyHtml}
     if (!items.length) {
       // 本文は訳してあって、まだ訳していない挿絵がある画面：挿絵を訳す（本文を原文に戻さない）
       if (illustPendingNow() && illustTap()) return;
-      if (shownTranslated().length) { restoreText(); ui.fabLabel('訳'); return ui.toast('原文に戻しました', 1500); }
+      if (shownTranslated().length) { kaShowOff = true; restoreText(); ui.fabLabel('訳'); return ui.toast('原文に戻しました', 1500); }
       if (illustTap()) return;
       return ui.toast('今の画面に訳せる文が見つかりません', 2500);
     }
+    kaShowOff = false;
     // 場面の記録：韓国語の行に加えて、韓国語のない行（記号や「……!」など）もそのまま入れる
     const blocks = sceneBlocks();
     const bSrcs = blocks.map(el => {
@@ -3447,7 +3932,19 @@ ${body}</main></body></html>`;
   // ---------- 作品ごとに全話まとめて保存 ----------
   // 訳した話は「リーダー用データ」をこの端末に控えておく（ページを開かなくても後でまとめて書き出せる）
   const epKey = () => 'ep:' + workKey() + '|' + pageId() + '@' + prov() + (OUT_X ? '#' + OUT_LANG : '');
-  const epNum = t => { const m = String(t || '').match(/(\d+)\s*(?:화|話|회|回)/) || String(t || '').match(/(\d+)(?!.*\d)/); return m ? +m[1] : null; };
+  // 漢数字（第一百三十二章 など）を数にする
+  const cnNum = s => {
+    if (/^\d+$/.test(s)) return +s;
+    const D = { 〇: 0, 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 }, U = { 十: 10, 百: 100, 千: 1000 };
+    let total = 0, sec = 0, num = 0;
+    for (const c of s) {
+      if (c in D) num = D[c];
+      else if (c in U) { sec += (num || 1) * U[c]; num = 0; }
+      else if (c === '万') { total += (sec + num) * 10000; sec = 0; num = 0; }
+    }
+    return total + sec + num;
+  };
+  const epNum = t => { const cn = String(t || '').match(/第\s*([〇零一二两三四五六七八九十百千万\d]+)\s*[章节回话]/); if (cn) return cnNum(cn[1]); const m = String(t || '').match(/(\d+)\s*(?:화|話|회|回)/) || String(t || '').match(/(\d+)(?!.*\d)/); return m ? +m[1] : null; };
   let snapTimer = 0;
   // 本文の段落の6割以上が訳されていない（原文のまま）なら「ほとんど訳されていない」
   // ページの言語には頼らず、訳文（日本語）そのものを見る：ハングルが残る／かなが無く漢字だけ（中国語）／かな・漢字が無く英字だけ（英語）
@@ -3625,13 +4122,423 @@ ${body}</main></body></html>`;
 
   // 「おかしい段落だけ訳し直す」：保存済みの訳の、韓国語が残った・ずれた段落だけを直す（1話に1回の自動の直しを使ったあとでも）
   let fixBadOnce = false;
+  // ---------- 崩された字を自分で直す（AIは使わない）----------
+  // 崩れていそうな段落に印をつけ、押すと直す欄が出る。直した文は章ごとに保存し、次に開いたときも使う。訳すときは直した文を送る
+  let skipScrOnce = false;
+  const scrKey = () => 'scrfix:' + pageId();
+  // 段落の文字（コメント数などの印は除く）
+  function scrText(el) {
+    const c = el.cloneNode(true);
+    for (const n of [...c.querySelectorAll('*')]) { try { if (qdBadge(n)) n.remove(); } catch { /* なし */ } }
+    return (c.textContent || '').trim();
+  }
+  function scrBad(t) {
+    if (/[\uE000-\uF8FF]/.test(t)) return true;
+    const han = t.match(/[\u4E00-\u9FFF]/g) || [];
+    return han.length >= 12 && han.filter(c => ZH_COMMON.has(c)).length / han.length < 0.4;
+  }
+  // 保存してある直しを本文に入れる
+  function scrApply(els) {
+    const m = GM_getValue(scrKey(), null);
+    if (!m) return;
+    for (const el of els) {
+      if (el.dataset.kztlFixed != null) continue;
+      const k = scrText(el);
+      if (m[k] != null) { el.textContent = m[k]; el.dataset.kztlFixed = k; el.removeAttribute('data-kztl-bad'); el.style.outline = ''; }
+    }
+  }
+  let scrEls = [];
+  function scrMark(els) {
+    scrEls = els;
+    let n = 0;
+    for (const el of els) {
+      if (el.dataset.kztlFixed == null && scrBad(scrText(el))) { el.dataset.kztlBad = '1'; el.style.outline = '2px dashed #e0457b'; el.style.outlineOffset = '3px'; n++; }
+      else if (el.dataset.kztlFixed != null) { el.style.outline = '2px solid #11b8b8'; el.style.outlineOffset = '3px'; }
+    }
+    if (!scrMark.on) {
+      scrMark.on = true;
+      document.addEventListener('click', (e) => {
+        const el = e.target && e.target.closest && e.target.closest('[data-kztl-bad], [data-kztl-fixed]');
+        if (!el || !scrEls.includes(el)) return;
+        e.preventDefault(); e.stopPropagation();
+        scrEdit(el);
+      }, true);
+    }
+    ui.toastAct(n ? `崩れていそうな段落：${n}個（赤い点線）。段落を押すと直せます` : '崩れていそうな段落は見つかりませんでした', 'このまま訳す', () => { skipScrOnce = true; translateInPlace(false); }, 12000);
+  }
+  // 直す欄
+  let scrBox = null;
+  function scrEdit(el) {
+    if (!scrBox) {
+      const h = document.createElement('div');
+      h.style.cssText = 'all:initial;position:fixed;left:0;right:0;bottom:0;z-index:2147483646;';
+      const r = h.attachShadow({ mode: 'open' });
+      r.innerHTML = `<style>
+        .b{box-sizing:border-box;margin:0 8px 8px;padding:12px;background:#fff;border-radius:14px;box-shadow:0 6px 30px rgba(0,0,0,.25);font:14px/1.5 system-ui,sans-serif;color:#2b3a3a}
+        .t{font-weight:700;margin-bottom:4px}.s{font-size:12px;color:#6b7a7a;margin-bottom:6px}
+        textarea{box-sizing:border-box;width:100%;height:30vh;font:16px/1.7 system-ui,sans-serif;padding:8px;border:1px solid #cfdede;border-radius:10px}
+        .r{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}
+        button{border:0;border-radius:999px;padding:8px 16px;font:600 14px system-ui,sans-serif}
+        .ok{background:#11b8b8;color:#fff}.no{background:#eef5f5;color:#2b3a3a}.re{background:none;color:#c4613a;margin-right:auto;padding-left:0}
+      </style><div class=b><div class=t>崩れた字を直す</div><div class=s>画面の字を見ながら、正しい字に直してください（□や見慣れない字が崩れた字です）</div>
+      <textarea spellcheck=false></textarea><div class=r><button class=re type=button>元に戻す</button><button class=no type=button>やめる</button><button class=ok type=button>保存</button></div></div>`;
+      document.documentElement.appendChild(h);
+      scrBox = { h, ta: r.querySelector('textarea'), ok: r.querySelector('.ok'), no: r.querySelector('.no'), re: r.querySelector('.re'), el: null };
+      scrBox.no.onclick = () => { scrBox.h.hidden = true; };
+      scrBox.ok.onclick = () => {
+        const el = scrBox.el, v = scrBox.ta.value.trim();
+        scrBox.h.hidden = true;
+        if (!el || !v) return;
+        const k = el.dataset.kztlFixed != null ? el.dataset.kztlFixed : scrText(el);
+        const m = GM_getValue(scrKey(), {}) || {};
+        m[k] = v; GM_setValue(scrKey(), m);
+        el.textContent = v; el.dataset.kztlFixed = k; el.removeAttribute('data-kztl-bad');
+        el.style.outline = '2px solid #11b8b8';
+        const left = scrEls.filter(x => x.isConnected && x.dataset.kztlBad).length;
+        ui.toastAct(left ? `保存しました（崩れていそうな段落：あと${left}個）` : '保存しました。崩れていそうな段落はもうありません', '訳す', () => { skipScrOnce = true; translateInPlace(false); }, 8000);
+      };
+      scrBox.re.onclick = () => {
+        const el = scrBox.el;
+        scrBox.h.hidden = true;
+        if (!el || el.dataset.kztlFixed == null) return;
+        const k = el.dataset.kztlFixed;
+        const m = GM_getValue(scrKey(), {}) || {};
+        delete m[k]; GM_setValue(scrKey(), m);
+        el.textContent = k; el.removeAttribute('data-kztl-fixed');
+        if (scrBad(k)) { el.dataset.kztlBad = '1'; el.style.outline = '2px dashed #e0457b'; } else el.style.outline = '';
+      };
+    }
+    scrBox.el = el;
+    scrBox.ta.value = el.dataset.kztlFixed != null ? el.textContent.trim() : scrText(el);
+    scrBox.re.hidden = el.dataset.kztlFixed == null;
+    scrBox.h.hidden = false;
+    setTimeout(() => { try { scrBox.ta.focus(); } catch { /* なし */ } }, 50);
+  }
+  // ---------- 次の話を先に訳す（イカ墨ノベルに取り込んだ原文の本） ----------
+  // 今の話を訳し終えて、作品メモの書き直しも終わったら、ノベルに次の話の本文をもらって裏で訳し、段落ごとの記録（para:作品）に入れておく。
+  // 次の話を開くと記録から出るので、待たずに読める（料金は先に訳したときの1回だけ）。1話だけ先に進む。設定でオンにしたときだけ
+  let sheetJob = null, prefetchBusy = false, prefetchFor = '';
+  const prefetchOn = () => false; // 次の話の先読みはやめた（設定もなし）
+  function prefetchKick() {
+    if (!prefetchOn() || prefetchBusy) return;
+    const d = document.documentElement.dataset, nid = d.kztlWork, eid = d.kztlEp;
+    if (!nid || !eid || prefetchFor === nid + '|' + eid) return;
+    prefetchFor = nid + '|' + eid;
+    const job = sheetJob; sheetJob = null;
+    Promise.resolve(job).catch(() => {}).then(() => {
+      const d2 = document.documentElement.dataset;
+      if (d2.kztlWork !== nid || d2.kztlEp !== eid) return; // 待っている間にほかの話を開いた
+      try { (typeof unsafeWindow !== 'undefined' ? unsafeWindow : window).postMessage('kztlNovel:' + JSON.stringify({ type: 'nextWant', v: 1, nid, eid }), location.origin); } catch { /* 渡せない */ }
+    });
+  }
+  window.addEventListener('message', e => {
+    if (e.origin !== location.origin || typeof e.data !== 'string' || !e.data.startsWith('kztlNovel:')) return;
+    let d; try { d = JSON.parse(e.data.slice(10)); } catch { return; }
+    if (!d || d.type !== 'nextEp' || !d.nid || !d.eid || typeof d.html !== 'string') return;
+    prefetchRun(d).catch(() => {}).finally(() => { prefetchBusy = false; });
+  });
+  async function prefetchRun(d) {
+    if (prefetchBusy || !prefetchOn()) return;
+    const cur = document.documentElement.dataset;
+    if (cur.kztlWork !== d.nid) return;
+    prefetchBusy = true;
+    const ov = Object.assign({}, cur, { kztlEp: d.eid, kztlEpTitle: d.title || '' });
+    // 次の話の本文を、画面の外に置いて段落を集める（読んでいる画面には出さない）
+    const box = document.createElement('div');
+    box.className = 'kztl-prefetch';
+    box.setAttribute('aria-hidden', 'true');
+    const mb = markedBody();
+    box.style.cssText = `position:fixed;left:-30000px;top:0;width:${(mb && mb.clientWidth) || innerWidth}px;opacity:0;pointer-events:none;z-index:-1;`;
+    box.innerHTML = d.html;
+    box.querySelectorAll('.page.hidden').forEach(p => p.classList.remove('hidden'));
+    box.querySelectorAll('.subpage-group').forEach(g => g.classList.add('active')); // 区切りのあとの段落も全部
+    document.body.appendChild(box);
+    try {
+      const c = cfg();
+      await prepBodies(c, [box]);
+      const els = collectParas(box).filter(el => !inNonBody(el, box) && !isUiWord(el.textContent));
+      const srcs = els.map(serialize);
+      if (!srcs.length || srcs.reduce((a, x) => a + ko(stripTags(x)), 0) < 20) return; // 訳す原文がない
+      const src = srcs.map(stripTags).join('\n\n');
+      const pm = getParaMap();
+      const tr = srcs.map(x => (pm[x] != null ? pm[x] : null));
+      const need = srcs.map((_, i) => i).filter(i => tr[i] == null);
+      if (!need.length) return; // もう訳してある
+      const chunks = makeChunks(need.map(i => srcs[i].length), chunkOf(c), false).map(g => g.map(j => need[j]));
+      const whole = chunks.length > 1 && src.length <= 30000 ? src : '';
+      const joinIdx = ids => ids.map(i => tr[i]).filter(t => t != null).map(stripTags).join('\n\n');
+      const userFor = (ref, label, ids, w) => { markOverride = ov; try { return buildUser(c, w, ref, label, ids.map(i => `[[${i + 1}]] ${srcs[i]}`).join('\n\n')); } finally { markOverride = null; } };
+      for (let k = 0; k < chunks.length; k++) {
+        if (document.documentElement.dataset.kztlWork !== d.nid) return; // ほかの本を開いたらやめる
+        const user = userFor(joinIdx(chunks.slice(0, k).flat()), '直前までの訳文の末尾', chunks[k], whole);
+        user.keepCache = chunks.length > 1;
+        let res = '';
+        try { res = await withRetry(m => llm(c, sysNum(), user, m), modelList(c), () => {}); }
+        catch (e) { if (/^(BLOCKED|CUT)/.test(e.message) && e.partial) res = e.partial; else return; } // 失敗したら先読みはやめる（開いたときに普通に訳す）
+        const m = parseNum(res);
+        for (const i of chunks[k]) if (m.has(i + 1)) tr[i] = clean(m.get(i + 1), srcs[i]);
+      }
+      // 抜けた・直したい段落は1回だけまとめて訳し直す
+      const bad = need.filter(i => tr[i] == null || needsFix(tr[i], srcs[i]));
+      if (bad.length && bad.length <= 60) {
+        const user = userFor(joinIdx(need.filter(i => !bad.includes(i)).slice(-8)), '直前までの訳文の末尾', bad, src.length <= 30000 ? src : '');
+        try {
+          const m = parseNum(await withRetry(mm => llm(c, sysNum(), user, mm), modelList(c), () => {}));
+          for (const i of bad) if (m.has(i + 1)) { const t = clean(m.get(i + 1), srcs[i]); if (t && betterTr(t, tr[i], srcs[i])) tr[i] = t; }
+        } catch { /* 直せなかった段落は、開いたときに訳す */ }
+      }
+      saveParas(srcs, tr);
+      const trText = tr.filter(t => t != null).map(stripTags).join('\n\n');
+      // 前の話の最後の訳と作品メモも、次の話のものにしておく（その次の話を訳すときの文脈）
+      markOverride = ov;
+      let job;
+      try { saveTail(tr.filter(t => t != null).join('\n')); job = updateSheet(c, src, trText); } finally { markOverride = null; }
+      await job;
+      try { ui.toast(`次の話（${(d.title || '').slice(0, 20)}）を先に訳しておきました`, 3000); } catch { /* 表示できない */ }
+    } finally {
+      box.remove();
+    }
+  }
+  // 訳し終わったら（保存済みの訳を出したときも）、イカ墨ノベルでは次の話を先に訳しておく
   async function translateInPlace(force) {
+    const r = await translateInPlace0(force);
+    try { prefetchKick(); } catch { /* 先読みできなくても、読むのはいつも通り */ }
+    return r;
+  }
+  // ---------- Claudeのチャット（サブスク）で訳す：送る文を作る → チャットの返事を貼ると、訳と作品メモが入る ----------
+  async function chatCollect() {
+    const roots = findBodies();
+    if (!roots.length) return null;
+    await prepBodies(cfg(), roots);
+    const els = roots.flatMap(r => collectParas(r).filter(el => !inNonBody(el, r) && !isUiWord(el.textContent)));
+    if (curLang() === 'zh') scrApply(els);
+    const srcs = els.map(serialize);
+    const src = srcs.map(stripTags).join('\n\n');
+    return { roots, els, srcs, src, key: tagged('cache2:' + hash(pageLoc() + src)) };
+  }
+  // 作品メモを更新して返してもらうための指示（自動のメモ更新と同じ書き方）
+  function chatMemoAsk(c, src) {
+    const old = getSheet();
+    const gl = glossFor(c, src);
+    return `【チャット用の追加の指示（「出力は訳文のみ」より優先）】\n`
+      + `訳文をすべて書き終えたあと、最後に、この話を読んで更新した作品メモの全文を「【作品メモ】」の行から「【/作品メモ】」の行までの間に書く。メモの前後に説明は付けない。\n`
+      + `メモの書き方：\n`
+      + `- 今回の訳文で実際に使った訳し方に合わせる。ただし用語集にある語は、用語集の訳語で書く。\n`
+      + `- 人物は1行に「原語=訳語｜性別｜一人称｜話し方・呼び方・関係」、用語は「原語=訳語｜用語｜短い説明」。\n`
+      + `- 「地の文=」で始まる行があれば、そのままいちばん上に残す。すでにある人物の一人称（3つめの欄）は書き換えない。\n`
+      + `- 行の頭に「📌」がある行は一字も変えずにそのまま書く。「🔒」がある行は、1〜3つめの欄（訳語・性別・一人称）を変えずに印も残す。\n`
+      + (curLang() === 'ko' ? `- 一人称は原文の言葉ごとに書く（例：나=俺／저=僕）。1つの言葉には訳を1つだけ書く。\n` : '')
+      + `- 話し方は相手（またはグループ）ごとに「敬語／丁寧語／タメ口」とその種類、呼び方を書く。1人1行・120字くらいまで。\n`
+      + `- 登場人物と繰り返し出る固有名詞だけ、最大50行・全体で5000字以内。既存の項目は矛盾がない限り変えない。\n\n`
+      + `【現在の作品メモ（印付き）】\n${old || '（なし）'}`;
+  }
+  async function chatSend() {
+    if (isKakao()) return kaSend();
+    if (OUT_X) return ui.toast('チャットで訳すのは日本語に訳すときだけ使えます');
+    if (inPlaceOn) restore();
+    const got = await chatCollect();
+    if (!got || !got.els.length) return ui.toast('本文が見つかりません');
+    // 訳した本など、日本語の画面では送らない（かなが1割以上なら日本語）
+    if ((got.src.match(/[\u3040-\u30FF]/g) || []).length > got.src.length * 0.1) return ui.toast('この画面は日本語のようです。原文の本（話）を開いてから押してください', 6000);
+    const c = cfg();
+    const u = buildUser(c, '', '', '', got.srcs.map((t, i) => `[[${i + 1}]] ${t}`).join('\n\n'));
+    return chatShare(`${sysNum()}\n\n${u.ctx}${u.msg}\n\n${chatMemoAsk(c, got.src)}`, `${got.els.length}段落`);
+  }
+  // Androidのアプリの中だけ（iPhone版・PC版の kzNative はJavaScriptで作ったものなので、関数の中身で見分ける。PC表示にしていても効く）
+  const chatIntentOk = () => {
+    try { return !!window.kzNative && !window.Capacitor && window.top === window.self && /\[native code\]/.test(Function.prototype.toString.call(window.kzNative.clip)); } catch { return false; }
+  };
+  // 共有画面へ（使えなければコピー）。渡せたら true
+  async function chatShare(text, what) {
+    const next = '返事が来たら全部コピーして、「チャットで訳す」の貼る欄に貼ってください';
+    try {
+      if (navigator.share) { await navigator.share({ title: 'イカ墨翻訳', text }); ui.toast(next, 6000); return true; }
+      const sh = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Share;
+      if (sh && sh.share) { await sh.share({ title: 'イカ墨翻訳', text, dialogTitle: 'Claudeを選択' }); ui.toast(next, 6000); return true; }
+    } catch (e) {
+      if (e && (e.name === 'AbortError' || /cancel/i.test(e.message || ''))) return false;
+    }
+    let copied = false;
+    try { GM_setClipboard(text, 'text'); copied = true; } catch { /* コピーできない */ }
+    // Androidのアプリ版でリディ・カカオを開いている画面：共有の機能がないので、Androidに直接たのんで共有画面を出す（出なくてもコピーは済んでいる）
+    if (chatIntentOk()) {
+      ui.toast(`共有画面でClaudeを選んでください。出ないときは、コピー済みなのでチャットに貼ってください（${what}）`, 8000);
+      try { location.href = 'intent:#Intent;action=android.intent.action.SEND;type=text/plain;S.android.intent.extra.TEXT=' + encodeURIComponent(text) + ';end'; return true; } catch { /* コピーの方で */ }
+    }
+    if (!copied) { ui.toast('コピーできませんでした'); return false; }
+    ui.toast(`送る文（${what}）をコピーしました。Claudeのチャットに貼ってください`, 6000);
+    return true;
+  }
+  // 貼られた返事を、訳と作品メモに分ける
+  function chatSplit(raw) {
+    let t = String(raw || '').replace(/^```\w*\s*$/gm, '');
+    let memo = '';
+    const mm = t.match(/【\s*作品メモ\s*】([\s\S]*?)(?:【\s*\/\s*作品メモ\s*】|$)/);
+    if (mm) { memo = mm[1].trim(); t = t.slice(0, mm.index); }
+    return { tr: t, memo };
+  }
+  function chatMemoSave(memo, src) {
+    if (!memo) return '・作品メモは返事になかったので前のまま';
+    const old = getSheet();
+    const sheet = cutMemo(keepLocks(old, glossFix(glossFor(cfg(), src), keepPronouns(old, memo))), 6000);
+    if (!sheet) return '';
+    GM_setValue(sheetKey(), sheet);
+    return '・作品メモも更新';
+  }
+
+  // ---------- カカオ：画面に出た文しか読めないので、自分でスクロールした分を記録 → 1話分まとめてチャットへ → 貼ると、読み返すときに訳が出る（APIは使わない） ----------
+  const isKakao = () => /(^|\.)page\.kakao\.com$/.test(location.host);
+  // 記録は、原文スクリプトと同じくスクロールするだけで自動（一度「チャットで訳す」を開いた人だけ。ふだんは何もしない）
+  let kaMem = null, kaSig = '', kaSeen = '', kaShowOff = false, kaAt = 0;
+  function kaLoad() {
+    if (!liveData || liveData.key !== liveKey()) liveData = GM_getValue(liveKey(), null) || { order: [], map: {}, meta: {} };
+    liveData.key = liveKey();
+    return liveData;
+  }
+  // 記録は保存済みの訳とは別に持つ（保存するのは最後の1話分だけ。送ったときに訳の記録へ移す）
+  function kaRecOf(make) {
+    const k = liveKey();
+    if (kaMem && kaMem.key === k) return kaMem;
+    const old = GM_getValue('kachatrec', null);
+    const base = old && old.key === k ? old : liveData && liveData.key === k ? liveData : GM_getValue(k, null);
+    if (!base && !make) return null;
+    kaMem = Object.assign({ order: [], map: {}, meta: {} }, JSON.parse(JSON.stringify(base || {})), { key: k });
+    kaSig = '';
+    return kaMem;
+  }
+  // 記録用のデータを使って、いつもの記録の関数を動かす
+  function kaWith(data, fn) { const keep = liveData; liveData = data; try { return fn(); } finally { liveData = keep; } }
+  // 記録した文（読む順・同じ文は1回だけ・原文の言葉がある文だけ）
+  const kaSrcs = () => { const d = kaRecOf(false); return d ? [...new Set(kaWith(d, () => liveSeq().map(x => x.src)))].filter(src => ko(src) > 0) : []; };
+  const kaInfo = () => { const a = kaSrcs(); return { n: a.length, last: a.length ? stripTags(a[a.length - 1]).slice(0, 24) : '' }; };
+  const kaOn = () => { try { return !OUT_X && window.top === window.self && GM_getValue('kachatOn', false); } catch { return false; } };
+  const kaVisible = () => deepRoots().flatMap(r => collectParas(r)).filter(el => !isUiText(el) && isOnScreen(el));
+  function kaRecTick() {
+    if (document.hidden || ui.isOpen() || Date.now() - kaAt < 150 || !/\/viewer\//.test(location.pathname) || !kaOn()) return;
+    kaAt = Date.now();
+    const srcOf = el => (elSrc.has(el) && textApplied.get(el) === el.textContent ? elSrc.get(el) : serialize(el));
+    const blocks = sceneBlocks();
+    const srcs = blocks.map(srcOf);
+    if (!srcs.some(t => ko(t) > 0)) return;
+    const d = kaRecOf(true), sig = srcs.join('\n');
+    if (sig === kaSig) return;
+    kaSig = sig;
+    kaWith(d, () => {
+      blocks.forEach((el, i) => {
+        const src = srcs[i];
+        if (ko(src) > 0) { if (!d.order.includes(src)) { d.order.push(src); d.meta[src] = { group: groupOf(el) }; } }
+        else if (d.map[src] == null) { d.map[src] = src; d.meta[src] = Object.assign(d.meta[src] || {}, { html: tagsToHtml(el, src) }); }
+      });
+      recordScene(srcs, sceneLayout(blocks));
+    });
+    clearTimeout(kaRecTick.t);
+    kaRecTick.t = setTimeout(() => GM_setValue('kachatrec', d), 800);
+  }
+  // チャットの訳を入れた話は、スクロールするだけで訳を出す（「原」を押したら、次に「訳」を押すまで出さない）
+  function kaShowTick() {
+    if (kaShowOff || document.hidden || liveBusy || busy || ui.isOpen()) return;
+    const k = liveKey();
+    if (!liveData || liveData.key !== k) {
+      // 記録がない画面（漫画など）では何も作らない。話が変わったときに1回だけ、チャットの訳があるか見る
+      if (kaSeen === k) return;
+      kaSeen = k;
+      const d = GM_getValue(k, null);
+      if (!d || !d.chat) return;
+      kaLoad();
+    }
+    if (!liveData.chat) return;
+    let n = 0;
+    for (const el of kaVisible()) {
+      const src = serialize(el);
+      if (ko(src) < 1 || liveData.map[src] == null) continue;
+      applyLive(el, src); applyText(el, liveData.map[src], src); n++;
+    }
+    if (n) { ui.fabLabel('原'); liveSave(); }
+  }
+  if (isKakao()) {
+    const rt = () => { try { kaRecTick(); } catch (e) { console.warn(e); } };
+    setInterval(rt, 300);
+    addEventListener('scroll', rt, { passive: true, capture: true }); // 速いスクロールでも抜けにくいように
+    setInterval(() => { try { kaShowTick(); } catch (e) { console.warn(e); } }, 500);
+  }
+  async function kaSend() {
+    const srcs = kaSrcs();
+    if (!srcs.length) return ui.toast('まだ記録した文がありません。話の最初から最後までスクロールしてから押してください', 6000);
+    // 記録を、この話の訳の記録へ移す
+    const d = JSON.parse(JSON.stringify(kaRecOf(true)));
+    kaLoad();
+    d.map = Object.assign({}, d.map, liveData.map); d.meta = Object.assign({}, d.meta, liveData.meta);
+    if (liveData.chat) d.chat = liveData.chat;
+    liveData = d;
+    const c = cfg(), u = buildUser(c, '', '', '', srcs.map((t, i) => `[[${i + 1}]] ${t}`).join('\n\n'));
+    liveData.chatSrcs = srcs; // 返事の番号と文の対応（あとで開き直して貼っても合うように）
+    liveSave();
+    return chatShare(`${sysNum()}\n\n${u.ctx}${u.msg}\n\n${chatMemoAsk(c, srcs.map(stripTags).join('\n\n'))}`, `${srcs.length}文`);
+  }
+  async function kaTake(raw) {
+    kaLoad();
+    const srcs = liveData.chatSrcs;
+    if (!srcs || !srcs.length) return ui.toast('この話はまだ送っていません。送った話を開いてから貼ってください', 6000);
+    const { tr: trText, memo } = chatSplit(raw);
+    const m = parseNum(trText);
+    const tr = srcs.map((src, i) => (m.has(i + 1) ? clean(m.get(i + 1), src) : null));
+    const n = tr.filter(t => t).length;
+    if (!n) return ui.toast('番号付きの訳（[[1]] など）が見つかりませんでした。返事を全部コピーして貼ってください', 6000);
+    restoreText();
+    srcs.forEach((src, i) => {
+      if (!tr[i]) return;
+      liveData.map[src] = tr[i];
+      liveData.meta[src] = Object.assign(liveData.meta[src] || {}, { html: escHtml(stripTags(tr[i])) }); // 装飾は、画面に出たときに入れ直す
+    });
+    liveData.chat = 1; kaShowOff = false;
+    liveSave();
+    saveTail(tr.filter(Boolean).join('\n'));
+    const memoMsg = chatMemoSave(memo, srcs.map(stripTags).join('\n\n'));
+    const miss = srcs.length - n, bad = tr.filter((t, i) => t && needsFix(t, srcs[i])).length;
+    ui.toast(`チャットの訳を入れました（${n}/${srcs.length}文${miss ? `・${miss}文は返事になく原文のまま` : ''}${bad ? `・${bad}文は崩れていそう` : ''}${memoMsg}）。最初に戻ってスクロールすると訳が出ます`, 8000);
+    return true;
+  }
+
+  async function chatTake(raw) {
+    if (isKakao()) return kaTake(raw);
+    const { tr: trText, memo } = chatSplit(raw);
+    if (inPlaceOn) restore();
+    const got = await chatCollect();
+    if (!got || !got.els.length) return ui.toast('本文が見つかりません');
+    const { els, srcs, src, key, roots } = got;
+    const m = parseNum(trText);
+    const tr = srcs.map((s, i) => (m.has(i + 1) ? clean(m.get(i + 1), s) : null));
+    const n = tr.filter(x => x != null).length;
+    if (!n) return ui.toast('番号付きの訳（[[1]] など）が見つかりませんでした。返事を全部コピーして貼ってね', 6000);
+    applyTr(els, tr);
+    copyCtx = { roots, els, tr, srcs, href: pageId() };
+    setLast(tr.map((t, i) => toPlain(els[i], t ?? srcs[i])).join('\n\n'));
+    lastCacheBase = 'cache2:' + hash(pageLoc() + src); lastSrcs = srcs;
+    GM_setValue(key, tr);
+    saveParas(srcs, tr);
+    saveTail(tr.filter(t => t != null).join('\n'));
+    const memoMsg = chatMemoSave(memo, src);
+    markBad(els, tr, srcs);
+    const miss = els.length - n, bad = tr.filter((t, i) => t != null && needsFix(t, srcs[i])).length;
+    ui.toast(`チャットの訳を入れました（${n}/${els.length}段落${miss ? `・${miss}段落は返事になく原文のまま` : ''}${bad ? `・${bad}段落は崩れていそう` : ''}${memoMsg}）`, 7000);
+    return true;
+  }
+
+  async function translateInPlace0(force) {
     if (busy) { fixBadOnce = false; return; }
     if (OUT_X && curLang() === OUT_LANG) return ui.toast(OUT_ZH ? '此页面已经是中文' : 'This page is already in English');
     // カカオの演出ビューアのように、表示中の数文だけが文字になっている作りなら「表示中の文だけ訳す」
     // カカオページは、グループの大小に関係なくいつも「表示中の文を文字だけ差し替え」で訳す
     // （要素を作り替えるとビューアが壊れるため。訳した文は全グループ分まとめて記録・保存される）
     if (/page\.kakao/.test(location.host)) return translateShown(force);
+    if (isQidian() && siteBody()) {
+      // 起点：画面の章が、訳している章と違えば、その章を新しく訳す（前の章の訳はそのまま残す）
+      const pick = qdPick();
+      if (pick && pick !== qdCur) {
+        if (inPlaceOn) { stopLive(); stopKeep(); applied.clear(); inPlaceOn = false; ui.fabLabel('訳'); }
+        qdCur = pick;
+      }
+    }
     const live = [...applied.keys()].some(e => e.isConnected);
     if (inPlaceOn && live && !force && !fixBadOnce) return restore();
     if (inPlaceOn && (!live || force || fixBadOnce)) restore();
@@ -3643,10 +4550,11 @@ ${body}</main></body></html>`;
     await prepBodies(cfg(), roots);
     // コメント・前後の話へのリンク・おすすめ作品などの段落は訳さない
     const els = roots.flatMap(r => collectParas(r).filter(el => !inNonBody(el, r) && !isUiWord(el.textContent)));
+    if (curLang() === 'zh') scrApply(els); // 自分で直した字を入れる
     copyCtx = null;
     const srcs = els.map(serialize);
     const src = srcs.map(stripTags).join('\n\n');
-    lastCacheBase = 'cache2:' + hash(location.pathname + location.search + src); // 「この話の訳を消す」で使う
+    lastCacheBase = 'cache2:' + hash(pageLoc() + src); // 「この話の訳を消す」で使う
     lastSrcs = srcs;
     const key = tagged(lastCacheBase);
 
@@ -3663,8 +4571,9 @@ ${body}</main></body></html>`;
       const bad = cached.filter((t, i) => needsFix(t, srcs[i])).length;
       // 自動修正は1話につき1回だけ（わざと韓国語の演出などで毎回料金がかかるのを防ぐ）
       // 自動の直しを使ったあと：お知らせのボタンで、その段落だけ直せる（イカ墨ノベルの中など、メニューが出せない画面でも）
+      if (bad) markBad(els, cached, srcs);
       if (bad && c0.key && GM_getValue(key + ':fx') && !fixNow)
-        return ui.toastAct(`保存済みの${provName()}版の訳を表示中（${bad}段落は${L().name}のまま）`, 'その段落だけ直す', () => { fixBadOnce = true; translateInPlace(false); });
+        return ui.toastAct(`保存済みの${provName()}版の訳を表示中（${badMsg(cached, srcs)}）`, 'その段落だけ直す', () => { fixBadOnce = true; translateInPlace(false); });
       if (!bad || !c0.key || (GM_getValue(key + ':fx') && !fixNow)) return ui.toast(bad ? `保存済みの${provName()}版の訳を表示中（${bad}段落は${L().name}のまま。メニューの「おかしい段落だけ訳し直す」で、その段落だけ直せます）` : fixNow ? '直す段落はありませんでした' : `保存済みの${provName()}版の訳を表示中`, bad ? 5000 : 2500);
       GM_setValue(key + ':fx', 1);
       // 保存済みの訳に韓国語が残っていたら、その段落だけ自動で直す
@@ -3674,7 +4583,8 @@ ${body}</main></body></html>`;
         copyCtx.tr = tr0;
         const fx = await fixLeftovers(c0, els, srcs, tr0, src.length <= 30000 ? src : '', tr0.slice(0, 10).filter(Boolean).map(stripTags).join('\n\n'), new Set());
         GM_setValue(key, tr0);
-        if (fx.left) ui.toastAct(`保存済みの訳を表示中（${fx.left}段落は${L().name}のまま${fx.err ? '／エラー: ' + fx.err.message : ''}）`, 'その段落だけ直す', () => { fixBadOnce = true; translateInPlace(false); });
+        markBad(els, tr0, srcs);
+        if (fx.left) ui.toastAct(`保存済みの訳を表示中（${badMsg(tr0, srcs)}${fx.err ? '／エラー: ' + fx.err.message : ''}）`, 'その段落だけ直す', () => { fixBadOnce = true; translateInPlace(false); });
         else ui.toast(`保存済みの訳の${L().name}部分を直しました`, 5000);
       } catch (e) {
         ui.toast('エラー: ' + e.message);
@@ -3686,10 +4596,16 @@ ${body}</main></body></html>`;
 
     const c = cfg();
     if (!c.key) { ui.open(); ui.status('APIキーを設定してください'); return ui.settings(true, 'novel'); }
+    // 文字が崩されている章は送らない（中国語のときだけ調べる。AIは使わない）
+    const skipScr = skipScrOnce; skipScrOnce = false;
+    if (curLang() === 'zh' && !force && !skipScr) {
+      const why = scrambled(els, src);
+      if (why) return ui.toastAct(`この章は文字が崩されています（${why}）。送っていないので料金はかかっていません`, '崩れた所を見る', () => scrMark(els), 12000);
+    }
 
     // 段落ごとの記録にある段落は、そのまま使う（料金なし）
     const pm = force ? {} : getParaMap();
-    const tr = srcs.map(x => (pm[x] != null ? pm[x] : null));
+    const tr = srcs.map(x => (pm[x] != null ? replFix(pm[x]) : null));
     const need = srcs.map((_, i) => i).filter(i => tr[i] == null);
     if (!need.length) {
       applyTr(els, tr);
@@ -3710,6 +4626,7 @@ ${body}</main></body></html>`;
     copyCtx = { roots, els, tr, srcs, href: pageId() };
     let finished = 0, blocked = 0, lastErr = null;
     const blockedSet = new Set();
+    chunkFail = null;
     setBusy(true);
     ui.toast(`本文${src.length}字・${els.length}段落 / 翻訳中 0 / ${chunks.length}`);
     const joinIdx = ids => ids.map(i => tr[i]).filter(t => t != null).map(stripTags).join('\n\n');
@@ -3718,7 +4635,7 @@ ${body}</main></body></html>`;
       const user = buildUser(c, whole, ref, par > 1 ? 'この話の冒頭の訳文' : '直前までの訳文の末尾',
         chunks[k].map(i => `[[${i + 1}]] ${srcs[i]}`).join('\n\n'));
       user.keepCache = chunks.length > 1; // 分けて送るときだけ共通部分をキャッシュに残す（2回目以降が95%引き）
-      let res;
+      let res, why = '';
       try {
         // 訳し終わった段落から順に、その場でページに反映する
         const onText = part => {
@@ -3740,12 +4657,15 @@ ${body}</main></body></html>`;
       } catch (e) {
         res = '';
         // 途中で止められたときは、最後まで訳せた段落だけ使う（残りはあとで小さく分けて訳し直す）
-        if (/^BLOCKED/.test(e.message) && e.partial) { const cn = cutNum(e.partial); res = [...parseNum(e.partial)].filter(([n]) => n < cn).map(([n, t]) => `[[${n}]] ${t}`).join('\n\n'); }
+        if (/^(BLOCKED|CUT)/.test(e.message) && e.partial) { const cn = cutNum(e.partial); res = [...parseNum(e.partial)].filter(([n]) => n < cn).map(([n, t]) => `[[${n}]] ${t}`).join('\n\n'); why = stopWhy(e.message); }
         else if (/^BLOCKED/.test(e.message)) { blocked += chunks[k].length; chunks[k].forEach(i => blockedSet.add(i)); }
-        else lastErr = e; // 1つの塊が失敗しても止めず、あとで訳し直す
+        else { lastErr = e; why = 'エラー: ' + e.message; } // 1つの塊が失敗しても止めず、あとで訳し直す
       }
       const m = parseNum(res);
       for (const i of chunks[k]) if (m.has(i + 1)) tr[i] = clean(m.get(i + 1), srcs[i]);
+      // 半分も読み取れなかった塊は、理由を覚えておく（お知らせに出す）
+      if (chunks[k].filter(i => m.has(i + 1)).length < chunks[k].length * 0.5 && !chunks[k].every(i => blockedSet.has(i)))
+        chunkFail = why ? { err: why.replace(/^エラー: /, ''), head: '', label: why } : { err: '', head: String(res || '') };
       finished++;
       applyTr(els, tr);
       setLast(tr.map((t, i) => toPlain(els[i], t ?? srcs[i])).join('\n\n'));
@@ -3764,10 +4684,11 @@ ${body}</main></body></html>`;
       GM_setValue(key, tr);
       saveParas(srcs, tr);
       saveTail(tr.filter(t => t != null).join('\n'));
-      updateSheet(c, src, tr.filter(t => t != null).map(stripTags).join('\n\n'));
+      sheetJob = updateSheet(c, src, tr.filter(t => t != null).map(stripTags).join('\n\n'));
       const msgs = [];
       if (blockedSet.size) msgs.push(`${blockedSet.size}段落はブロックされ原文のまま`);
-      if (left) msgs.push(`${left}段落は${L().name}のまま`);
+      markBad(els, tr, srcs);
+      if (left) msgs.push(badMsg(tr, srcs));
       if (left && lastErr) msgs.push('エラー: ' + lastErr.message);
       if (left) ui.toastAct(`完了（${msgs.join('／')}）`, 'その段落だけ直す', () => { fixBadOnce = true; translateInPlace(false); });
       else ui.toast(msgs.length ? `完了（${msgs.join('／')}）` : `完了（${els.length}段落）`, msgs.length ? 6000 : 3000);
@@ -3779,7 +4700,7 @@ ${body}</main></body></html>`;
   }
 
   // ---------- 訳の記録の書き出し・読み込み（ほかの端末へ移す） ----------
-  const DATA_PREFIX = /^(cache2?:|live:|para:|sheet:|tail:|sel:|pos:|force:|ep:)/;
+  const DATA_PREFIX = /^(cache2?:|live:|para:|sheet:|gloss:|repl:|tail:|sel:|pos:|force:|ep:)/;
   function backupJson(remote) {
     const data = {};
     for (const k of GM_listValues()) if (DATA_PREFIX.test(k)) data[k] = GM_getValue(k);
@@ -3927,7 +4848,7 @@ ${body}</main></body></html>`;
   // 同期するもの：訳の記録（cache・para・live）・作品メモ（sheet）・前の話の続き（tail）・挿絵ありの印（ilmark）・
   //   まんが（WT）の記録（ezc_*）・設定（APIキー・GitHubの鍵は入れない）。訳した話をノベルに送る記録（ep:）や、ボタンの位置などは入れない。
   // 前回の同期のときの中身の印（kzsync:h）と比べて、こっちで変わった・向こうで変わった・消した を見分ける（両方で変わったら合わせる）
-  const SYNC_RE = /^(cache2?:|live:|para:|sheet:|tail:|ilmark:|ezc_(c|p|w|a|h|e|t):)/;
+  const SYNC_RE = /^(cache2?:|live:|para:|sheet:|gloss:|repl:|tail:|ilmark:|ezc_(c|p|w|a|h|e|t):)/;
   const SECRET_CFG = ['keys', 'key', 'gistToken', 'gistId'];
   const cfgForSync = () => { const c = Object.assign({}, GM_getValue('cfg', {}) || {}); SECRET_CFG.forEach(k => delete c[k]); return c; };
   const syncHash = v => hash(JSON.stringify(v));
@@ -3935,6 +4856,9 @@ ${body}</main></body></html>`;
   async function kzTrSync(io) {
     if (syncBusy) return { busy: true };
     syncBusy = true;
+    const mark0 = GM_getValue('kzsync:dirty', 0); // 同期を始めたときの印（同期中に変わったら、印は残す）
+    let yT = performance.now();
+    const breathe = async () => { if (performance.now() - yT > 30) { await new Promise(r => setTimeout(r, 0)); yT = performance.now(); } }; // 画面を止めないように休む
     try {
       let R = null;
       const raw = await io.read();
@@ -3949,12 +4873,14 @@ ${body}</main></body></html>`;
         const v = GM_getValue(k, null);
         if (v == null) continue;
         L[k] = v; Lh[k] = syncHash(v);
+        await breathe();
       }
       L.cfg = cfgForSync(); Lh.cfg = syncHash(L.cfg);
       const out = {}, outH = {};
       let pulled = 0;
       for (const k of new Set([...Object.keys(L), ...Object.keys(Rd), ...Object.keys(S)])) {
         if (k !== 'cfg' && !SYNC_RE.test(k)) continue;
+        await breathe();
         const inL = k in L, inR = k in Rd, s = S[k];
         const lCh = inL ? Lh[k] !== s : s !== undefined;        // こっちで変えた（または消した）
         const rCh = !R ? false : inR ? Rh[k] !== s : s !== undefined;   // 向こうで変えた（または消した）
@@ -3986,6 +4912,8 @@ ${body}</main></body></html>`;
       const same = !!R && ks.length === Object.keys(Rh).length && ks.every(k => Rh[k] === outH[k]);
       if (!same) await io.write(JSON.stringify({ kzsync: 1, at: Date.now(), h: outH, data: out }));
       KZ_SET('kzsync:h', outH);
+      // 同期の間に変わったものがなければ、印を消す（同期で取り込んだ分は KZ_SET なので印は付かない）
+      try { if (GM_getValue('kzsync:dirty', 0) === mark0) KZ_DEL('kzsync:dirty'); } catch { /* 次も同期するだけ */ }
       if (pulled) liveData = null;
       return { pulled, pushed: !same, keys: ks.length };
     } finally {
@@ -3996,6 +4924,15 @@ ${body}</main></body></html>`;
   try {
     if (typeof GM_info !== 'undefined' && GM_info && GM_info.scriptHandler === 'IkasumiApp' && onKzNovel() && window.top === window.self)
       window.__kzTrSync = kzTrSync;
+      // この端末で、前の同期から変わったものがあるか（初めての同期なら、ある）
+      // 設定は画面から直接保存されるので印が付かないことがある：前の同期の時の設定と見比べる（小さいので軽い）
+      window.__kzTrSyncDirty = () => {
+        try {
+          if (GM_getValue('kzsync:dirty', 0)) return true;
+          const h = GM_getValue('kzsync:h', null);
+          return !h || h.cfg !== syncHash(cfgForSync());
+        } catch { return true; }
+      };
   } catch (e) { }
 
   // ---------- UI ----------
@@ -4083,6 +5020,7 @@ ${body}</main></body></html>`;
       .cfg-novel[hidden], .cfg-wt[hidden], .wt-work[hidden] { display: none; }
       .wt-work { display: grid; gap: 16px; }
       .cfg .hint { color: var(--mute); font-size: 12px; margin-top: -8px; }
+      .cfg .sheet-help { line-height: 1.7; margin-bottom: 8px; }
       .wtsw { display: flex !important; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 14px; border: 2px solid var(--line); background: var(--bg); cursor: pointer; color: inherit !important; transition: border-color .2s, background .2s; }
       .wtsw.on { border-color: var(--ac); background: rgba(84,101,232,.08); }
       .wtsw-text { flex: 1; display: grid; gap: 2px; }
@@ -4143,6 +5081,7 @@ ${body}</main></body></html>`;
       <div class="bar">
         <button data-a="close">閉じる</button>
         <button data-a="redo">再翻訳</button>
+        <button data-a="chat">チャットで訳す</button>
         <button data-a="copy">コピー</button>
         <button data-a="set">設定</button>
         <button data-a="works">作品ごとに保存</button>
@@ -4197,13 +5136,19 @@ ${body}</main></body></html>`;
           <label>同時に送る数（1で順番に。多いほど速いが回数制限に当たりやすい） <input name="parallel" type="number" min="1" max="6"></label>
           <label>1回に送る文字数 <input name="chunk" type="number" min="1000" step="500"></label>
           <div class="sec">用語・作品メモ</div>
-          <label>用語集（1行に「原語=訳語」） <textarea name="glossary" placeholder="例：&#10;김독자=キム・ドクシャ&#10;도깨비=トッケビ"></textarea></label>
+          <label>用語集・全作品共通（1行に「原語=訳語」。その話に出てくる語だけ送る） <textarea name="glossary" placeholder="例：&#10;도깨비=トッケビ"></textarea></label>
+          <label><span class="gloss-title">この作品の用語集</span>（1行に「原語=訳語」。自動では消えない。その話に出てくる語だけ送る） <textarea name="glossWork" placeholder="例：&#10;김독자=キム・ドクジャ&#10;배후성=後見星"></textarea></label>
+          <label><span class="repl-title">この作品の訳の置き換え</span>（AIを使わずに直す。1行に「間違い→正しい」。保存済みの訳にも効く。用語集の訳語を変えると、古い訳語→新しい訳語が自動で入る） <textarea name="replWork" placeholder="例：&#10;安トロゾル→アントロゾル&#10;チャ課長→チャ・プロ"></textarea></label>
+          <label>訳の置き換え・全作品共通 <textarea name="repl" placeholder="例：&#10;化粧室→トイレ"></textarea></label>
           <label class="check"><input type="checkbox" name="autoSheet"> 作品メモを自動で作る（人物・一人称・口調を話をまたいで統一）</label>
           <label>作品メモの更新に使うモデル（空欄で既定。ClaudeはHaikuで安く） <input name="sheetModel"></label>
           <label><span class="sheet-title">この作品のメモ</span>（自動更新・手で直してもOK。作品のページで開いたときに表示） <textarea name="sheet"></textarea></label>
-          <label>追加の指示（1行に1つ。作品ごとに書き分けてOK） <textarea name="instructions" placeholder="例：『作品名』主人公ソン・ユハン（男）の一人称は地の文・台詞とも「俺」"></textarea></label>
+          <div class="hint sheet-help"><b>メモの形</b>：1行に1人（または1語）。「原語=訳語｜性別｜一人称｜話し方などの説明」<br><b>自動の書き直し</b>：話を訳すたびに、AIがメモを書き直す。手で直した内容も書き換わることがある。<br><b>固定の印</b>：行の先頭に印を付けると、その行をAIの書き直しから守る。<br>・<b>🔒</b> 訳語・性別・一人称（1〜3つめの欄）だけを固定。話し方などの説明は自動で更新される。<br>・<b>📌</b> 行全体を固定。一字も変わらない。手で書いた説明をそのまま残したいとき。<br>印の付いた行は、メモの文字数の上限で削られず、AIが消しても元に戻る。印そのものはAIには送らない。<br>例：🔒이서준=イ・ソジュン｜男性｜나=俺／저=僕｜仲間に丁寧語<br>　　📌검은 탑의 주인=黒い塔の主｜男性｜一人称不明｜主人公に皮肉まじりの口調<br><b>用語集との違い</b>：名前の訳だけを決めたいときは、用語集の方が確実（用語集は自動で書き換わらず、メモより優先される）。</div>
+          <label>追加の指示・韓国語のサイト用（1行に1つ。作品ごとに書き分けてOK） <textarea name="instructions" placeholder="例：『作品名』主人公ソン・ユハン（男）の一人称は地の文・台詞とも「俺」"></textarea></label>
+          <label>追加の指示・中国語のサイト用（起点・晋江など） <textarea name="instructionsZh" placeholder="例：『作品名』主人公（男）の一人称は「俺」"></textarea></label>
+          <label>中国語の人名の書き方 <select name="zhNames"><option value="kanji">漢字のまま（林動）</option><option value="kanji1">漢字＋最初だけ読み（林動（リン・ドン））</option><option value="kana">カタカナ（リン・ドン）</option></select></label>
           <label>訳し方（新しく訳す話から） <select name="style"><option value="read">読みやすさ寄り（今まで通り）</option><option value="bal">バランス（付け足しを控える）</option><option value="faith">忠実寄り（原文の言い回しどおり）</option></select></label>
-          <label>考える量（Geminiのみ。多いほど遅く高くなる） <select name="think"><option value="">最小（4系は低）</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="xhigh">特高（使えないモデルは高）</option></select></label>
+          <label>考える量（Gemini・Claude。多いほど遅く高くなる） <select name="think"><option value="">最小（Claudeは考えない）</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="xhigh">特高（使えないモデルは高）</option></select></label>
           <div class="row"><button data-a="save" class="primary">保存</button><button data-a="cancel">戻る</button></div>
           <div class="sec">記録の引っ越し・バックアップ</div>
           <label>訳の記録（ほかの端末へ移すとき。APIキーは含まれません）</label>
@@ -4299,7 +5244,7 @@ ${body}</main></body></html>`;
       draft.fallbacks[curProv] = f('fallback').value.trim();
       draft.sheetModels[curProv] = f('sheetModel').value.trim();
     };
-    let sheetLoaded = '';
+    let sheetLoaded = '', glossLoaded = '', replLoaded = '';
     function settings(show, tab) {
       if (!show && !form.hidden && typeof applyMode === 'function') { try { applyMode(curTab); } catch { /* 切り替えに失敗しても画面は戻す */ } } // 閉じたときのタブでモードを決める
       form.hidden = !show; text.hidden = show;
@@ -4309,6 +5254,7 @@ ${body}</main></body></html>`;
       curProv = c.provider;
       f('lang').value = c.lang || 'auto';
       for (const k of ['mode', 'provider', 'key', 'model', 'fallback', 'baseUrl', 'chunk', 'parallel', 'glossary', 'instructions']) f(k).value = c[k];
+      f('instructionsZh').value = c.instructionsZh || ''; f('zhNames').value = ZH_NAMES[c.zhNames] ? c.zhNames : 'kanji';
       f('model').placeholder = MODELS[c.provider];
       f('fallback').placeholder = FALLBACKS[c.provider] || trUI('なし');
       f('adult').checked = !!c.adult;
@@ -4323,7 +5269,15 @@ ${body}</main></body></html>`;
       f('autoSheet').checked = !!c.autoSheet;
       f('quickStart').checked = c.quickStart !== false;
       f('sheet').value = sheetLoaded = getSheet();
-      $('.sheet-title').textContent = trUI(`この作品のメモ【${workName().slice(0, 30) || workKey()}】`);
+      f('glossWork').value = glossLoaded = getWorkGloss();
+      f('replWork').value = replLoaded = String(GM_getValue(replKey(), '') || '');
+      f('repl').value = c.repl || '';
+      $('.repl-title').textContent = trUI(`この作品の訳の置き換え【${workName().slice(0, 30) || workKey()}】`);
+      $('.gloss-title').textContent = trUI(`この作品の用語集【${workName().slice(0, 30) || workKey()}】`);
+      {
+        const fixedLen = String(sheetLoaded || '').split('\n').filter(l => sheetMark(l)).join('\n').length;
+        $('.sheet-title').textContent = trUI(`この作品のメモ【${workName().slice(0, 30) || workKey()}】`) + (fixedLen > 4000 ? `（固定の行が多めです：${fixedLen}字。毎回送るので料金が少し増えます）` : '');
+      }
       f('sheetModel').value = c.sheetModel;
       f('sheetModel').placeholder = SHEET_MODELS[c.provider] || trUI('翻訳と同じモデル');
       fillModels();
@@ -4341,6 +5295,7 @@ ${body}</main></body></html>`;
       if (!key || prov === 'plamo') return;
       try {
         const list = prov === 'gemini' ? await listGeminiModels(key) : await listOtherModels(prov, key, f('baseUrl').value);
+        if (prov === 'claude') rememberHaiku(list);
         if (list.length && f('provider').value === prov) put(list, '（選ぶとモデル名に入ります・取得済み）');
       } catch { /* 取得できなければ既定の候補のまま */ }
     }
@@ -4519,6 +5474,12 @@ ${body}</main></body></html>`;
         else translate(true);
       }
       if (a === 'set') settings(form.hidden);
+      if (a === 'chat') ui.chatView();
+      if (a === 'chatSend') chatSend();
+      if (a === 'chatTake') {
+        const ta = text.querySelector('textarea.chatin');
+        Promise.resolve(chatTake(ta ? ta.value : '')).then(ok => { if (ok) { panel.hidden = true; fab.hidden = false; } });
+      }
       if (a === 'copy') copyText();
       if (a === 'cancel') settings(false);
       if (a === 'mode-novel') setMode('novel');
@@ -4535,13 +5496,20 @@ ${body}</main></body></html>`;
       if (a === 'save') {
         stash();
         const prev = GM_getValue('cfg', {});
+        // 用語集の訳語を変えたら、古い訳語→新しい訳語を置き換えに足す（保存済みの訳も、AIを使わずに直る）
+        const replG = replAdd(f('repl').value, glossDiff(prev.glossary || '', f('glossary').value));
+        if (replG !== f('repl').value) f('repl').value = replG;
+        if (f('glossWork').value !== glossLoaded) {
+          const add = glossDiff(glossLoaded, f('glossWork').value);
+          if (add.length) f('replWork').value = replAdd(f('replWork').value, add);
+        }
         KZ_SET('cfg', {
           gistId: prev.gistId || '', gistToken: f('gistToken').value.trim(), autoBackup: f('autoBackup').checked,
           mode: f('mode').value, provider: f('provider').value, lang: f('lang').value,
           keys: draft.keys, models: draft.models, fallbacks: draft.fallbacks, sheetModels: draft.sheetModels,
           baseUrl: f('baseUrl').value.trim(), plamoUrl: f('plamoUrl').value.trim(), chunk: Math.max(1000, +f('chunk').value || DEF.chunk),
           parallel: Math.min(6, Math.max(1, +f('parallel').value || DEF.parallel)),
-          glossary: f('glossary').value, instructions: f('instructions').value, style: STYLES[f('style').value] ? f('style').value : 'read', think: THINK_LEVELS.includes(f('think').value) ? f('think').value : '', adult: f('adult').checked, imgChar: f('imgChar').value.trim(), jaFont: f('jaFont').checked, bili: f('bili').checked, illust: f('illust').checked, autoMode: f('autoMode').checked, outLang: f('outLang').value, autoSheet: f('autoSheet').checked, quickStart: f('quickStart').checked,
+          glossary: f('glossary').value, repl: f('repl').value, instructions: f('instructions').value, instructionsZh: f('instructionsZh').value, zhNames: ZH_NAMES[f('zhNames').value] ? f('zhNames').value : 'kanji', style: STYLES[f('style').value] ? f('style').value : 'read', think: THINK_LEVELS.includes(f('think').value) ? f('think').value : '', adult: f('adult').checked, imgChar: f('imgChar').value.trim(), jaFont: f('jaFont').checked, bili: f('bili').checked, illust: f('illust').checked, autoMode: f('autoMode').checked, outLang: f('outLang').value, autoSheet: f('autoSheet').checked, quickStart: f('quickStart').checked,
         });
         resetLang();
         if (illustOn() && !wtApi && window.top === window.self) { startWT(false); setTimeout(check, 0); } else if (wtApi) wtApi.setOn();
@@ -4549,6 +5517,21 @@ ${body}</main></body></html>`;
         if (f('sheet').value !== sheetLoaded) {
           if (f('sheet').value.trim()) GM_setValue(sheetKey(), f('sheet').value.trim());
           else GM_deleteValue(sheetKey());
+        }
+        if (f('glossWork').value !== glossLoaded) {
+          if (f('glossWork').value.trim()) GM_setValue(glossKey(), f('glossWork').value.trim());
+          else GM_deleteValue(glossKey());
+          glossLoaded = f('glossWork').value;
+        }
+        if (f('replWork').value !== replLoaded || (f('repl').value || '') !== (prev.repl || '')) {
+          if (f('replWork').value !== replLoaded) {
+            if (f('replWork').value.trim()) GM_setValue(replKey(), f('replWork').value.trim());
+            else GM_deleteValue(replKey());
+            replLoaded = f('replWork').value;
+          }
+          replBump();
+          // 今表示している訳にもすぐ効かせる
+          try { if (copyCtx && copyCtx.els && copyCtx.tr) { const t2 = copyCtx.tr.map(t => replFix(t)); copyCtx.tr = t2; applyTr(copyCtx.els, t2); } } catch { /* 次に開いたときに効く */ }
         }
         settings(false); st.textContent = trUI('設定を保存しました');
         // 表示・翻訳の言語を変えたとき：WTの訳す言語も合わせて、ページを読み直す（画面の文字を切り替えるため）
@@ -4651,6 +5634,33 @@ ${body}</main></body></html>`;
           b.textContent = trUI(`${w.work || '（名前なし）'}　— ${w.n}話${w.here ? '（今開いている作品）' : ''}`);
           return b;
         }));
+      },
+      chatView: () => {
+        settings(false);
+        const d = text.ownerDocument || document;
+        const mk = (tag, css, txt) => { const e = d.createElement(tag); if (css) e.style.cssText = css; if (txt) e.textContent = trUI(txt); return e; };
+        const p1 = mk('p', '', 'Claudeのチャット（サブスク）で訳す。APIの料金はかからない。');
+        const b1 = mk('button', 'display:block;width:100%;margin:0 0 6px;padding:12px 14px;font:600 15px/1.5 system-ui,sans-serif', '① 送る文を作ってClaudeへ');
+        b1.dataset.a = 'chatSend'; b1.className = 'primary';
+        const p2 = mk('p', 'font-size:13px;opacity:.75', '翻訳の指示・作品メモ・用語集・原文をまとめて送る。共有画面でClaudeを選ぶ（共有できないときはコピーされるので、チャットに貼る）。');
+        const p3 = mk('p', 'margin-top:18px', '② Claudeの返事を全部コピーして、ここに貼る');
+        const ta = mk('textarea', 'display:block;width:100%;box-sizing:border-box;min-height:160px;padding:10px;font:14px/1.6 system-ui,sans-serif;border-radius:10px;border:1px solid var(--line);background:var(--card);color:inherit');
+        ta.className = 'chatin'; ta.placeholder = trUI('[[1]] … で始まる訳と、最後の【作品メモ】まで全部');
+        const b2 = mk('button', 'display:block;width:100%;margin:8px 0 0;padding:12px 14px;font:600 15px/1.5 system-ui,sans-serif', '取り込む（訳を表示して、作品メモも更新）');
+        b2.dataset.a = 'chatTake';
+        const p4 = mk('p', 'font-size:13px;opacity:.75', '同じチャットで5〜10話くらい続けたら、新しいチャットにすると軽くなる（メモは毎回入るので、流れは途切れない）。');
+        if (isKakao()) {
+          GM_setValue('kachatOn', true); // これ以降、カカオの話はスクロールするだけで原文を記録する
+          const k = kaInfo();
+          const q = mk('p', '', '① この話を最初から最後までスクロールする（原文は自動で記録される）');
+          const q2 = mk('p', 'font-size:13px;opacity:.75', k.n ? `記録した文：${k.n}文（最後：「${k.last}」）。最後の文が話の終わりなら次へ` : '記録した文：まだなし。この画面を閉じてスクロールする');
+          b1.textContent = trUI('② 送る文を作ってClaudeへ'); b1.className = k.n ? 'primary' : '';
+          p3.textContent = trUI('③ 同じ話を開いたまま、Claudeの返事を全部コピーして、ここに貼る');
+          b2.textContent = trUI('取り込む（スクロールすると訳が出る・作品メモも更新）');
+          text.replaceChildren(p1, q, q2, b1, p2, p3, ta, b2, p4);
+          return;
+        }
+        text.replaceChildren(p1, b1, p2, p3, ta, b2, p4);
       },
       settings,
       render: s => {
@@ -4917,9 +5927,18 @@ ${body}</main></body></html>`;
     let lastSend = 0, gotHello = false;
     // info：新しいイカ墨ノベルが教えてくれる「持っている話」{ have: {話のキー: [指紋, 残すにした版の指紋]}, skipWk: [入れない作品] }
     // これがあれば、ノベルに無い話（消した話も）と、ノベルのが古い話だけ送る。なければ前と同じく「まだ送っていない話」を送る
-    const sendAll = (info) => {
-      if (Date.now() - lastSend < 3000) return; // 合図が続けて来ても1回だけ
+    let sendBusy = false;
+    const sendAll = async (info) => {
+      if (Date.now() - lastSend < 3000 || sendBusy) return; // 合図が続けて来ても1回だけ
       lastSend = Date.now();
+      sendBusy = true;
+      try { await sendAllRun(info); } finally { sendBusy = false; lastSend = Date.now(); }
+    };
+    // 画面を止めないように、長くかかる所は少しずつ（30ミリ秒ごとに休みを入れて）進める
+    let yT = 0;
+    const breathe = async () => { if (performance.now() - yT > 30) { await new Promise(r => setTimeout(r, 0)); yT = performance.now(); } };
+    const sendAllRun = async (info) => {
+      yT = performance.now();
       const have = info && info.have && typeof info.have === 'object' ? info.have : null;
       const skipWk = new Set(info && Array.isArray(info.skipWk) ? info.skipWk : []);
       const sent = GM_getValue('novelSent', {});
@@ -4930,24 +5949,64 @@ ${body}</main></body></html>`;
       const force = fs ? { has: v => forceW.has(v.wk) || forceP.has(v.page) } : null;
       const best = new Map(); // 話ごとに1つ（エンジン別に複数あれば新しい方）
       const slimAt = new Map(); // 中身を消した（軽くした）控えの、いちばん新しい時刻
-      for (const k of GM_listValues()) {
-        if (!k.startsWith('ep:')) continue;
-        const v = GM_getValue(k, null);
-        if (v && v.slim) { const pg = k.slice(3).replace(/@[^@]*$/, ''); slimAt.set(pg, Math.max(slimAt.get(pg) || 0, v.at || 0)); continue; }
-        if (!v || !v.data || !Array.isArray(v.data.paras) || !v.wk) continue;
-        if (/ikazu23\.github\.io/.test(String(v.data.source || '') + k)) continue; // イカ墨ノベルの中で訳した話は送り返さない
-        if (mostlyUntranslated(v.data)) continue; // おすすめ一覧などを間違えて控えた話は送らない
-        const page = k.slice(3).replace(/@[^@]*$/, '');
-        const o = best.get(page);
-        if (!o || (v.at || 0) > (o.at || 0)) best.set(page, Object.assign({ page, key: k }, v));
+      // 控えの目録（話ごとの指紋など）。ノベルを開くたびに全部の控えを読み直すと重いので、変わった控えだけ読み直す。
+      // 1日1回・「送り直す」のときは、念のため全部を読み直す
+      const qd = wk => /^qidian:/.test(wk || '');
+      // 訳の置き換え（AIを使わない直し）をした訳で送る・見比べる
+      const replData = (wk, data) => {
+        const pairs = replFor(wk);
+        if (!pairs.length || !data || !Array.isArray(data.paras)) return data;
+        return Object.assign({}, data, { paras: data.paras.map(x => (x && !x.blank ? Object.assign({}, x, x.html != null ? { html: replText(x.html, pairs) } : {}, x.text != null ? { text: replText(x.text, pairs) } : {}) : x)) });
+      };
+      const entryOf = (k, v0) => {
+        const v = v0 && v0.data && v0.wk ? Object.assign({}, v0, { data: replData(v0.wk, v0.data) }) : v0;
+        const pg = k.slice(3).replace(/@[^@]*$/, '');
+        if (v && v.slim) return { pg, at: v.at || 0, slim: 1 };
+        if (!v || !v.data || !Array.isArray(v.data.paras) || !v.wk) return null;
+        if (/ikazu23\.github\.io/.test(String(v.data.source || '') + k)) return null; // イカ墨ノベルの中で訳した話は送り返さない
+        if (mostlyUntranslated(v.data)) return null; // おすすめ一覧などを間違えて控えた話は送らない
+        // 起点の話は、空行と題名も見比べる（空行・題名だけ直した版も送り直す）。ほかのサイトは今まで通り
+        const sig = qd(v.wk) ? hashStr(sigOf(v.data) + '|' + (v.title || '') + '|' + v.data.paras.map(x => (x && x.blank ? 'b' : 'p')).join('')) : sigOf(v.data);
+        return { pg, at: v.at || 0, wk: v.wk, n: v.n || 0, h: hashStr(JSON.stringify(v.data)), sig };
+      };
+      let idx = GM_getValue('epidx', null);
+      const dirtyNow = GM_getValue('epdirty', {}) || {};
+      const rv = GM_getValue('replv', 0) || 0;
+      const fullScan = !idx || !idx.e || Date.now() - (idx.at || 0) > 24 * 3600 * 1000 || !!force || (idx.rv || 0) !== rv;
+      if (fullScan) {
+        idx = { at: Date.now(), e: {}, rv };
+        for (const k of GM_listValues()) {
+          if (!k.startsWith('ep:')) continue;
+          const en = entryOf(k, GM_getValue(k, null));
+          if (en) idx.e[k] = en;
+          await breathe();
+        }
+      } else {
+        for (const k of Object.keys(dirtyNow)) {
+          const en = entryOf(k, GM_getValue(k, null));
+          if (en) idx.e[k] = en; else delete idx.e[k];
+          await breathe();
+        }
+      }
+      if (fullScan || Object.keys(dirtyNow).length) try {
+        KZ_SET('epidx', idx);
+        // 読み直した控えの印だけ消す（読み直している間に付いた印は残す）
+        const d2 = GM_getValue('epdirty', {}) || {};
+        for (const k of Object.keys(fullScan ? d2 : dirtyNow)) delete d2[k];
+        KZ_SET('epdirty', d2);
+      } catch { /* 目録を残せなくても、送るのはいつも通り */ }
+      for (const [k, en] of Object.entries(idx.e)) {
+        if (en.slim) { slimAt.set(en.pg, Math.max(slimAt.get(en.pg) || 0, en.at || 0)); continue; }
+        const o = best.get(en.pg);
+        if (!o || (en.at || 0) > (o.at || 0)) best.set(en.pg, Object.assign({ page: en.pg, key: k }, en));
       }
       // いちばん新しい控えを軽くしてある話は送らない（古いほかのエンジンの控えで、ノベルの新しい版を上書きしない）
       for (const [pg, at] of slimAt) { const o = best.get(pg); if (o && at >= (o.at || 0)) best.delete(pg); }
       const eps = [], slim = [];
       for (const v of best.values()) {
+        await breathe();
         const s0 = sent[v.page];
-        const h = hashStr(JSON.stringify(v.data)); // 中身・見た目（囲みなど）が変わったら送り直す
-        const sig = sigOf(v.data);
+        const h = v.h, sig = v.sig; // 中身・見た目（囲みなど）が変わったら送り直す（目録の指紋）
         const sentBefore = () => s0 && (s0.h ? s0.h === h : (s0.n || 0) >= (v.n || 0) && s0.hv);
         if (force && force.has(v)) { /* 送り直す作品・話：下で必ず送る */ }
         else if (have && !skipWk.has(v.wk)) {
@@ -4960,10 +6019,14 @@ ${body}</main></body></html>`;
           else if (a && sentBefore()) continue; // 指紋ができる前に入れた話：前と同じ決め方
           // ノベルに無い話（消した話・まだ入れていない話）は送る
         } else if (sentBefore()) continue;
-        eps.push({ key: v.page, wk: v.wk, work: v.work, title: v.title, num: v.num, n: v.n || 0, h, sig, at: v.at, data: v.data, ...(forceP.has(v.page) ? { pick: 1 } : {}) });
+        // 送る話だけ、控えの中身を読む
+        const full = GM_getValue(v.key, null);
+        if (!full || !full.data || full.slim) continue;
+        eps.push({ key: v.page, wk: full.wk, work: full.work, title: full.title, num: full.num, n: full.n || 0, h, sig, at: full.at, data: replData(full.wk, full.data), ...(forceP.has(v.page) ? { pick: 1 } : {}) });
       }
       // 軽くする：話の名前・番号・文の数だけ残す（訳の表示・原文の下の訳には使っていないので、そちらはそのまま）
       for (const v of slim) {
+        await breathe();
         try {
           const cur = GM_getValue(v.key, null);
           if (!cur || cur.slim || (cur.at || 0) !== (v.at || 0)) continue; // 途中で訳し直された控えはそのまま
@@ -4998,39 +6061,50 @@ ${body}</main></body></html>`;
           works.get(m[1]).add(pg);
         }
         const plain = t => noWm(stripTags(String(t == null ? '' : t))).replace(/\s+/g, ' ').trim();
+        // 訳の置き換え（AIを使わない直し）を変えたら、全部の訳をもう一度渡す
+        const rv = (GM_getValue('replv', 0) || 0) + (want && want.v >= 2 ? 0.5 : 0), rvChanged = (GM_getValue('trsentRv', 0) || 0) !== rv; // 0.5：改行のある段落も合わせられるノベル（v2）になったら、1回だけ全部渡し直す
+        const pageWk = new Map(); for (const [wk, pgs] of works) for (const pg of pgs) pageWk.set(pg, wk);
         const cur = (() => { try { return prov(); } catch { return ''; } })();
         // いま使っているエンジンの訳をあとに（同じ原文なら、あとの訳が使われる）
         const ordered = keys.slice().sort((a, b) => (a.endsWith('@' + cur) ? 1 : 0) - (b.endsWith('@' + cur) ? 1 : 0));
+        const liveDirty = GM_getValue('livedirty', {}) || {};
         const pairs = [], marks = [];
-        const push = (s, t) => { const ps = plain(s), pt = plain(t); if (ps && pt && ps !== pt) pairs.push([ps, pt]); };
+        const push = (s, t, wk) => { const ps = plain(s), pt = plain(wk ? replText(t, replFor(wk)) : t); if (ps && pt && ps !== pt) pairs.push([ps, pt]); };
         for (const k of ordered) {
           let m = k.match(/^para:(.+?)(?:@([^@#]+))?$/);
           if (m && works.has(m[1])) {
-            const map = GM_getValue(k, null);
-            if (!map || typeof map !== 'object') continue;
             const sentK = 'trsent:' + k, dirtyK = 'trdirty:' + k, pagesK = 'trsentP:' + k;
             // 前に渡したときになかった話の原文が増えていたら、その作品の訳をもう一度全部渡す（文字で合わせるので、増えた話の分だけ入る）
             const before = new Set(GM_getValue(pagesK, []) || []);
             const now = works.get(m[1]);
             const grown = [...now].some(pg => !before.has(pg));
-            const full = !GM_getValue(sentK, false) || grown;
-            const srcs = full ? Object.keys(map) : Object.keys(GM_getValue(dirtyK, {}) || {});
-            srcs.forEach(src => { if (map[src] != null) push(src, map[src]); });
+            const full = !GM_getValue(sentK, false) || grown || rvChanged;
+            const dirty = full ? null : Object.keys(GM_getValue(dirtyK, {}) || {});
+            if (dirty && !dirty.length) continue; // 渡していない訳がない：作品の訳（大きい）は読まない
+            const map = GM_getValue(k, null);
+            if (!map || typeof map !== 'object') continue;
+            const srcs = full ? Object.keys(map) : dirty;
+            srcs.forEach(src => { if (map[src] != null) push(src, map[src], m[1]); });
             marks.push(() => { GM_setValue(sentK, true); GM_deleteValue(dirtyK); GM_setValue(pagesK, [...new Set([...before, ...now])]); });
             continue;
           }
           m = k.match(/^live:(.+?)(?:@([^@#]+))?$/);
           if (m && pages.has(m[1])) {
+            // 前に渡してから変わっていない話の訳は読まない（変わったら印が付く）
+            if (GM_getValue('trsentL:' + k, '') && !liveDirty[k] && !rvChanged) continue;
             const v = GM_getValue(k, null);
             if (!v || !v.map || typeof v.map !== 'object') continue;
-            const h = hashStr(JSON.stringify(v.map)), sentK = 'trsentL:' + k;
+            const h = hashStr(JSON.stringify(v.map) + '|' + rv), sentK = 'trsentL:' + k;
             if (GM_getValue(sentK, '') === h) continue;
-            Object.entries(v.map).forEach(([src, t]) => push(src, t));
+            Object.entries(v.map).forEach(([src, t]) => push(src, t, pageWk.get(m[1])));
             marks.push(() => GM_setValue(sentK, h));
           }
         }
         for (let i = 0; i < pairs.length; i += 2000) post({ type: 'trpairs', v: 1, pairs: pairs.slice(i, i + 2000), last: i + 2000 >= pairs.length });
         marks.forEach(f => f());
+        if (rvChanged) GM_setValue('trsentRv', rv);
+        // 読み直した話の訳の印を消す
+        try { const d2 = GM_getValue('livedirty', {}) || {}; let ch = false; for (const k of Object.keys(liveDirty)) if (d2[k]) { delete d2[k]; ch = true; } if (ch) KZ_SET('livedirty', d2); } catch { /* 次に読み直すだけ */ }
       } catch (_) { /* 渡せなくても、ほかはいつも通り */ }
     };
     window.addEventListener('message', e => {
@@ -5077,7 +6151,7 @@ ${body}</main></body></html>`;
         const els = roots.flatMap((r) => collectParas(r).filter((el) => !inNonBody(el, r) && !isUiWord(el.textContent)));
         const srcs = els.map(serialize);
         const src = srcs.map(stripTags).join('\n\n');
-        const base = 'cache2:' + hash(location.pathname + location.search + src);
+        const base = 'cache2:' + hash(pageLoc() + src);
         del(base); del(base + ':fx');
         srcs.forEach((x) => drop.add(x));
       }
@@ -5093,7 +6167,7 @@ ${body}</main></body></html>`;
         if (n) GM_setValue(k, m);
       });
     }
-    del('live:' + location.host + location.pathname); // カカオの表示中翻訳
+    del('live:' + location.host + pagePath()); // カカオの表示中翻訳
     del('ep:' + workKey() + '|' + pageId()); // 話の控え
     liveData = null;
     let ni = 0; try { if (wtApi && wtApi.clearPage) ni = wtApi.clearPage(); } catch { /* 挿絵なし */ }
