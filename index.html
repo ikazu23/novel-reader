@@ -10923,6 +10923,7 @@ function openKoMenu(){
     <button class="ko-menu-item" onclick="openKoSettings()">表示の設定</button>
     ${inBook ? `<button class="ko-menu-item" onclick="koExportTr()">この話の原文と訳を書き出す</button>
     <button class="ko-menu-item" onclick="koExportTrOnly()">この話の訳だけを書き出す</button>` : ''}
+    ${inBook && (() => { const pr = koTrProgress(); return pr && pr.done; })() ? `<button class="ko-menu-item" onclick="koCloseSheet();koShareTrCheck()">Claudeで訳を確認する<span class="ko-mi-sub">訳を書いた${koTrProgress().done}段落を原文と一緒に送る</span></button>` : ''}
     ${KO_IS_BETA2 || KO_IS_BETA1 ? '' : '<button class="ko-menu-item" onclick="koCloseSheet();koImportFromBeta2Cloud()">お試し版（β2）から引き継ぐ<span class="ko-mi-sub">クラウド経由</span></button>'}
     <button class="ko-menu-item" onclick="openKoHelp()">使い方</button>
     <div class="ko-actions"><span></span><button class="ko-cancel" onclick="koCloseSheet()">閉じる</button></div>`;
@@ -12737,6 +12738,46 @@ function koExportTrOnly(){
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   showToast(missing ? `書き出しました（まだ訳していない${missing}段落は原文のまま）` : '書き出しました');
+}
+
+// 自分の訳をClaude（チャット）で確認してもらう：訳を書いた段落だけ、原文と訳の組にして共有画面へ（Claudeアプリを選ぶ）
+function koTrCheckText(){
+  const ep = state.novel && state.novel.episodes.find(e => e.id === state.currentEpisodeId);
+  if(!ep) return null;
+  const trs = state.novel.koTr || {};
+  const items = [];
+  state.pages.forEach(pg => (pg.paras || []).forEach(para => {
+    if(para.type !== 'text') return;
+    const plain = koParaPlain(para).trim();
+    if(!plain || !KO_HANGUL.test(plain)) return;
+    const t = trs[koHash(plain)];
+    if(t && t.trim()) items.push([plain, t.trim()]);
+  }));
+  if(!items.length) return null;
+  const head = `韓国語→日本語の自力翻訳を練習しています。下の訳が合っているか確認してください。
+作品：${state.novel.title || ''}　${ep.title || ''}
+
+答え方：
+・最初に、意味が変わってしまう誤訳（人物の取り違え、否定・主語の間違いなど）があれば、番号とあわせてまとめて書く
+・そのあと番号ごとに判定を書く（◎=ほぼ完璧、○=意味は合っている、△=誤訳あり）
+・◎は判定だけでいい。○と△は、直すと良い点（原文の該当語も添える）と訳例を短く
+・前後の段落の流れも見て判断する`;
+  const body = items.map(([ko, ja], i) => `[${i + 1}]\n原文：${ko}\n訳：${ja}`).join('\n\n');
+  return { text: head + '\n\n' + body, n: items.length };
+}
+async function koShareTrCheck(){
+  const r = koTrCheckText();
+  if(!r){ showToast('この話には、まだ自分の訳がありません'); return; }
+  const title = '自力翻訳の確認';
+  try{
+    if(navigator.share){ await navigator.share({ title, text: r.text }); return; }
+    const sh = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Share;
+    if(sh && sh.share){ await sh.share({ title, text: r.text, dialogTitle: 'Claudeを選んでね' }); return; }
+  }catch(e){
+    if(e && (e.name === 'AbortError' || /cancel/i.test(e.message || ''))) return; // 共有をやめた
+  }
+  try{ await navigator.clipboard.writeText(r.text); showToast(`${r.n}段落をコピーしました。Claudeに貼ってね`); }
+  catch(_){ showToast('共有できませんでした'); }
 }
 
 

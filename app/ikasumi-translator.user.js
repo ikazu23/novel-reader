@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.7.8
+// @version      10.8.0
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -4287,6 +4287,90 @@ ${body}</main></body></html>`;
     try { prefetchKick(); } catch { /* 先読みできなくても、読むのはいつも通り */ }
     return r;
   }
+  // ---------- Claudeのチャット（サブスク）で訳す：送る文を作る → チャットの返事を貼ると、訳と作品メモが入る ----------
+  async function chatCollect() {
+    const roots = findBodies();
+    if (!roots.length) return null;
+    await prepBodies(cfg(), roots);
+    const els = roots.flatMap(r => collectParas(r).filter(el => !inNonBody(el, r) && !isUiWord(el.textContent)));
+    if (curLang() === 'zh') scrApply(els);
+    const srcs = els.map(serialize);
+    const src = srcs.map(stripTags).join('\n\n');
+    return { roots, els, srcs, src, key: tagged('cache2:' + hash(pageLoc() + src)) };
+  }
+  // 作品メモを更新して返してもらうための指示（自動のメモ更新と同じ書き方）
+  function chatMemoAsk(c, src) {
+    const old = getSheet();
+    const gl = glossFor(c, src);
+    return `【チャット用の追加の指示（「出力は訳文のみ」より優先）】\n`
+      + `訳文をすべて書き終えたあと、最後に、この話を読んで更新した作品メモの全文を「【作品メモ】」の行から「【/作品メモ】」の行までの間に書く。メモの前後に説明は付けない。\n`
+      + `メモの書き方：\n`
+      + `- 今回の訳文で実際に使った訳し方に合わせる。ただし用語集にある語は、用語集の訳語で書く。\n`
+      + `- 人物は1行に「原語=訳語｜性別｜一人称｜話し方・呼び方・関係」、用語は「原語=訳語｜用語｜短い説明」。\n`
+      + `- 「地の文=」で始まる行があれば、そのままいちばん上に残す。すでにある人物の一人称（3つめの欄）は書き換えない。\n`
+      + `- 行の頭に「📌」がある行は一字も変えずにそのまま書く。「🔒」がある行は、1〜3つめの欄（訳語・性別・一人称）を変えずに印も残す。\n`
+      + (curLang() === 'ko' ? `- 一人称は原文の言葉ごとに書く（例：나=俺／저=僕）。1つの言葉には訳を1つだけ書く。\n` : '')
+      + `- 話し方は相手（またはグループ）ごとに「敬語／丁寧語／タメ口」とその種類、呼び方を書く。1人1行・120字くらいまで。\n`
+      + `- 登場人物と繰り返し出る固有名詞だけ、最大50行・全体で5000字以内。既存の項目は矛盾がない限り変えない。\n\n`
+      + `【現在の作品メモ（印付き）】\n${old || '（なし）'}`;
+  }
+  async function chatSend() {
+    if (/page\.kakao/.test(location.host)) return ui.toast('カカオページでは、チャットで訳すのは使えません（イカ墨ノベルやリディで使ってね）');
+    if (OUT_X) return ui.toast('チャットで訳すのは日本語に訳すときだけ使えます');
+    if (inPlaceOn) restore();
+    const got = await chatCollect();
+    if (!got || !got.els.length) return ui.toast('本文が見つかりません');
+    const c = cfg();
+    const u = buildUser(c, '', '', '', got.srcs.map((t, i) => `[[${i + 1}]] ${t}`).join('\n\n'));
+    const text = `${sysNum()}\n\n${u.ctx}${u.msg}\n\n${chatMemoAsk(c, got.src)}`;
+    try {
+      if (navigator.share) { await navigator.share({ title: 'イカ墨翻訳', text }); return ui.toast('Claudeで返事が来たら、全部コピーして「チャットの訳を貼る」に貼ってね', 6000); }
+      const sh = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Share;
+      if (sh && sh.share) { await sh.share({ title: 'イカ墨翻訳', text, dialogTitle: 'Claudeを選んでね' }); return ui.toast('Claudeで返事が来たら、全部コピーして「チャットの訳を貼る」に貼ってね', 6000); }
+    } catch (e) {
+      if (e && (e.name === 'AbortError' || /cancel/i.test(e.message || ''))) return;
+    }
+    try { GM_setClipboard(text, 'text'); ui.toast(`送る文（${got.els.length}段落）をコピーしました。Claudeのチャットに貼ってね`, 6000); }
+    catch { ui.toast('コピーできませんでした'); }
+  }
+  // 貼られた返事を、訳と作品メモに分ける
+  function chatSplit(raw) {
+    let t = String(raw || '').replace(/^```\w*\s*$/gm, '');
+    let memo = '';
+    const mm = t.match(/【\s*作品メモ\s*】([\s\S]*?)(?:【\s*\/\s*作品メモ\s*】|$)/);
+    if (mm) { memo = mm[1].trim(); t = t.slice(0, mm.index); }
+    return { tr: t, memo };
+  }
+  async function chatTake(raw) {
+    if (/page\.kakao/.test(location.host)) return ui.toast('カカオページでは、チャットで訳すのは使えません（イカ墨ノベルやリディで使ってね）');
+    const { tr: trText, memo } = chatSplit(raw);
+    if (inPlaceOn) restore();
+    const got = await chatCollect();
+    if (!got || !got.els.length) return ui.toast('本文が見つかりません');
+    const { els, srcs, src, key, roots } = got;
+    const m = parseNum(trText);
+    const tr = srcs.map((s, i) => (m.has(i + 1) ? clean(m.get(i + 1), s) : null));
+    const n = tr.filter(x => x != null).length;
+    if (!n) return ui.toast('番号付きの訳（[[1]] など）が見つかりませんでした。返事を全部コピーして貼ってね', 6000);
+    applyTr(els, tr);
+    copyCtx = { roots, els, tr, srcs, href: pageId() };
+    setLast(tr.map((t, i) => toPlain(els[i], t ?? srcs[i])).join('\n\n'));
+    lastCacheBase = 'cache2:' + hash(pageLoc() + src); lastSrcs = srcs;
+    GM_setValue(key, tr);
+    saveParas(srcs, tr);
+    saveTail(tr.filter(t => t != null).join('\n'));
+    let memoMsg = '';
+    if (memo) {
+      const c = cfg(), old = GM_getValue(sheetKey(), '');
+      const sheet = cutMemo(keepLocks(old, glossFix(glossFor(c, src), keepPronouns(old, memo))), 6000);
+      if (sheet) { GM_setValue(sheetKey(), sheet); memoMsg = '・作品メモも更新'; }
+    } else memoMsg = '・作品メモは返事になかったので前のまま';
+    markBad(els, tr, srcs);
+    const miss = els.length - n, bad = tr.filter((t, i) => t != null && needsFix(t, srcs[i])).length;
+    ui.toast(`チャットの訳を入れました（${n}/${els.length}段落${miss ? `・${miss}段落は返事になく原文のまま` : ''}${bad ? `・${bad}段落は崩れていそう` : ''}${memoMsg}）`, 7000);
+    return true;
+  }
+
   async function translateInPlace0(force) {
     if (busy) { fixBadOnce = false; return; }
     if (OUT_X && curLang() === OUT_LANG) return ui.toast(OUT_ZH ? '此页面已经是中文' : 'This page is already in English');
@@ -4844,6 +4928,7 @@ ${body}</main></body></html>`;
       <div class="bar">
         <button data-a="close">閉じる</button>
         <button data-a="redo">再翻訳</button>
+        <button data-a="chat">チャットで訳す</button>
         <button data-a="copy">コピー</button>
         <button data-a="set">設定</button>
         <button data-a="works">作品ごとに保存</button>
@@ -5236,6 +5321,12 @@ ${body}</main></body></html>`;
         else translate(true);
       }
       if (a === 'set') settings(form.hidden);
+      if (a === 'chat') ui.chatView();
+      if (a === 'chatSend') chatSend();
+      if (a === 'chatTake') {
+        const ta = text.querySelector('textarea.chatin');
+        Promise.resolve(chatTake(ta ? ta.value : '')).then(ok => { if (ok) { panel.hidden = true; fab.hidden = false; } });
+      }
       if (a === 'copy') copyText();
       if (a === 'cancel') settings(false);
       if (a === 'mode-novel') setMode('novel');
@@ -5390,6 +5481,22 @@ ${body}</main></body></html>`;
           b.textContent = trUI(`${w.work || '（名前なし）'}　— ${w.n}話${w.here ? '（今開いている作品）' : ''}`);
           return b;
         }));
+      },
+      chatView: () => {
+        settings(false);
+        const d = text.ownerDocument || document;
+        const mk = (tag, css, txt) => { const e = d.createElement(tag); if (css) e.style.cssText = css; if (txt) e.textContent = trUI(txt); return e; };
+        const p1 = mk('p', '', 'Claudeのチャット（サブスク）で訳す。APIの料金はかからない。');
+        const b1 = mk('button', 'display:block;width:100%;margin:0 0 6px;padding:12px 14px;font:600 15px/1.5 system-ui,sans-serif', '① 送る文を作ってClaudeへ');
+        b1.dataset.a = 'chatSend'; b1.className = 'primary';
+        const p2 = mk('p', 'font-size:13px;opacity:.75', '翻訳の指示・作品メモ・用語集・原文をまとめて送る。共有画面でClaudeを選ぶ（共有できないときはコピーされるので、チャットに貼る）。');
+        const p3 = mk('p', 'margin-top:18px', '② Claudeの返事を全部コピーして、ここに貼る');
+        const ta = mk('textarea', 'display:block;width:100%;box-sizing:border-box;min-height:160px;padding:10px;font:14px/1.6 system-ui,sans-serif;border-radius:10px;border:1px solid var(--line);background:var(--card);color:inherit');
+        ta.className = 'chatin'; ta.placeholder = trUI('[[1]] … で始まる訳と、最後の【作品メモ】まで全部');
+        const b2 = mk('button', 'display:block;width:100%;margin:8px 0 0;padding:12px 14px;font:600 15px/1.5 system-ui,sans-serif', '取り込む（訳を表示して、作品メモも更新）');
+        b2.dataset.a = 'chatTake';
+        const p4 = mk('p', 'font-size:13px;opacity:.75', '同じチャットで5〜10話くらい続けたら、新しいチャットにすると軽くなる（メモは毎回入るので、流れは途切れない）。');
+        text.replaceChildren(p1, b1, p2, p3, ta, b2, p4);
       },
       settings,
       render: s => {
