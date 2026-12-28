@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.8.0
+// @version      10.8.2
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -3757,10 +3757,11 @@ ${bodyHtml}
     if (!items.length) {
       // 本文は訳してあって、まだ訳していない挿絵がある画面：挿絵を訳す（本文を原文に戻さない）
       if (illustPendingNow() && illustTap()) return;
-      if (shownTranslated().length) { restoreText(); ui.fabLabel('訳'); return ui.toast('原文に戻しました', 1500); }
+      if (shownTranslated().length) { kaShowOff = true; restoreText(); ui.fabLabel('訳'); return ui.toast('原文に戻しました', 1500); }
       if (illustTap()) return;
       return ui.toast('今の画面に訳せる文が見つかりません', 2500);
     }
+    kaShowOff = false;
     // 場面の記録：韓国語の行に加えて、韓国語のない行（記号や「……!」など）もそのまま入れる
     const blocks = sceneBlocks();
     const bSrcs = blocks.map(el => {
@@ -4315,23 +4316,41 @@ ${body}</main></body></html>`;
       + `【現在の作品メモ（印付き）】\n${old || '（なし）'}`;
   }
   async function chatSend() {
-    if (/page\.kakao/.test(location.host)) return ui.toast('カカオページでは、チャットで訳すのは使えません（イカ墨ノベルやリディで使ってね）');
+    if (isKakao()) return kaSend();
     if (OUT_X) return ui.toast('チャットで訳すのは日本語に訳すときだけ使えます');
     if (inPlaceOn) restore();
     const got = await chatCollect();
     if (!got || !got.els.length) return ui.toast('本文が見つかりません');
+    // 訳した本など、日本語の画面では送らない（かなが1割以上なら日本語）
+    if ((got.src.match(/[\u3040-\u30FF]/g) || []).length > got.src.length * 0.1) return ui.toast('この画面は日本語のようです。原文の本（話）を開いてから押してください', 6000);
     const c = cfg();
     const u = buildUser(c, '', '', '', got.srcs.map((t, i) => `[[${i + 1}]] ${t}`).join('\n\n'));
-    const text = `${sysNum()}\n\n${u.ctx}${u.msg}\n\n${chatMemoAsk(c, got.src)}`;
+    return chatShare(`${sysNum()}\n\n${u.ctx}${u.msg}\n\n${chatMemoAsk(c, got.src)}`, `${got.els.length}段落`);
+  }
+  // Androidのアプリの中だけ（iPhone版・PC版の kzNative はJavaScriptで作ったものなので、関数の中身で見分ける。PC表示にしていても効く）
+  const chatIntentOk = () => {
+    try { return !!window.kzNative && !window.Capacitor && window.top === window.self && /\[native code\]/.test(Function.prototype.toString.call(window.kzNative.clip)); } catch { return false; }
+  };
+  // 共有画面へ（使えなければコピー）。渡せたら true
+  async function chatShare(text, what) {
+    const next = '返事が来たら全部コピーして、「チャットで訳す」の貼る欄に貼ってください';
     try {
-      if (navigator.share) { await navigator.share({ title: 'イカ墨翻訳', text }); return ui.toast('Claudeで返事が来たら、全部コピーして「チャットの訳を貼る」に貼ってね', 6000); }
+      if (navigator.share) { await navigator.share({ title: 'イカ墨翻訳', text }); ui.toast(next, 6000); return true; }
       const sh = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Share;
-      if (sh && sh.share) { await sh.share({ title: 'イカ墨翻訳', text, dialogTitle: 'Claudeを選んでね' }); return ui.toast('Claudeで返事が来たら、全部コピーして「チャットの訳を貼る」に貼ってね', 6000); }
+      if (sh && sh.share) { await sh.share({ title: 'イカ墨翻訳', text, dialogTitle: 'Claudeを選択' }); ui.toast(next, 6000); return true; }
     } catch (e) {
-      if (e && (e.name === 'AbortError' || /cancel/i.test(e.message || ''))) return;
+      if (e && (e.name === 'AbortError' || /cancel/i.test(e.message || ''))) return false;
     }
-    try { GM_setClipboard(text, 'text'); ui.toast(`送る文（${got.els.length}段落）をコピーしました。Claudeのチャットに貼ってね`, 6000); }
-    catch { ui.toast('コピーできませんでした'); }
+    let copied = false;
+    try { GM_setClipboard(text, 'text'); copied = true; } catch { /* コピーできない */ }
+    // Androidのアプリ版でリディ・カカオを開いている画面：共有の機能がないので、Androidに直接たのんで共有画面を出す（出なくてもコピーは済んでいる）
+    if (chatIntentOk()) {
+      ui.toast(`共有画面でClaudeを選んでください。出ないときは、コピー済みなのでチャットに貼ってください（${what}）`, 8000);
+      try { location.href = 'intent:#Intent;action=android.intent.action.SEND;type=text/plain;S.android.intent.extra.TEXT=' + encodeURIComponent(text) + ';end'; return true; } catch { /* コピーの方で */ }
+    }
+    if (!copied) { ui.toast('コピーできませんでした'); return false; }
+    ui.toast(`送る文（${what}）をコピーしました。Claudeのチャットに貼ってください`, 6000);
+    return true;
   }
   // 貼られた返事を、訳と作品メモに分ける
   function chatSplit(raw) {
@@ -4341,8 +4360,130 @@ ${body}</main></body></html>`;
     if (mm) { memo = mm[1].trim(); t = t.slice(0, mm.index); }
     return { tr: t, memo };
   }
+  function chatMemoSave(memo, src) {
+    if (!memo) return '・作品メモは返事になかったので前のまま';
+    const old = getSheet();
+    const sheet = cutMemo(keepLocks(old, glossFix(glossFor(cfg(), src), keepPronouns(old, memo))), 6000);
+    if (!sheet) return '';
+    GM_setValue(sheetKey(), sheet);
+    return '・作品メモも更新';
+  }
+
+  // ---------- カカオ：画面に出た文しか読めないので、自分でスクロールした分を記録 → 1話分まとめてチャットへ → 貼ると、読み返すときに訳が出る（APIは使わない） ----------
+  const isKakao = () => /(^|\.)page\.kakao\.com$/.test(location.host);
+  // 記録は、原文スクリプトと同じくスクロールするだけで自動（一度「チャットで訳す」を開いた人だけ。ふだんは何もしない）
+  let kaMem = null, kaSig = '', kaSeen = '', kaShowOff = false, kaAt = 0;
+  function kaLoad() {
+    if (!liveData || liveData.key !== liveKey()) liveData = GM_getValue(liveKey(), null) || { order: [], map: {}, meta: {} };
+    liveData.key = liveKey();
+    return liveData;
+  }
+  // 記録は保存済みの訳とは別に持つ（保存するのは最後の1話分だけ。送ったときに訳の記録へ移す）
+  function kaRecOf(make) {
+    const k = liveKey();
+    if (kaMem && kaMem.key === k) return kaMem;
+    const old = GM_getValue('kachatrec', null);
+    const base = old && old.key === k ? old : liveData && liveData.key === k ? liveData : GM_getValue(k, null);
+    if (!base && !make) return null;
+    kaMem = Object.assign({ order: [], map: {}, meta: {} }, JSON.parse(JSON.stringify(base || {})), { key: k });
+    kaSig = '';
+    return kaMem;
+  }
+  // 記録用のデータを使って、いつもの記録の関数を動かす
+  function kaWith(data, fn) { const keep = liveData; liveData = data; try { return fn(); } finally { liveData = keep; } }
+  // 記録した文（読む順・同じ文は1回だけ・原文の言葉がある文だけ）
+  const kaSrcs = () => { const d = kaRecOf(false); return d ? [...new Set(kaWith(d, () => liveSeq().map(x => x.src)))].filter(src => ko(src) > 0) : []; };
+  const kaInfo = () => { const a = kaSrcs(); return { n: a.length, last: a.length ? stripTags(a[a.length - 1]).slice(0, 24) : '' }; };
+  const kaOn = () => { try { return !OUT_X && window.top === window.self && GM_getValue('kachatOn', false); } catch { return false; } };
+  const kaVisible = () => deepRoots().flatMap(r => collectParas(r)).filter(el => !isUiText(el) && isOnScreen(el));
+  function kaRecTick() {
+    if (document.hidden || ui.isOpen() || Date.now() - kaAt < 150 || !/\/viewer\//.test(location.pathname) || !kaOn()) return;
+    kaAt = Date.now();
+    const srcOf = el => (elSrc.has(el) && textApplied.get(el) === el.textContent ? elSrc.get(el) : serialize(el));
+    const blocks = sceneBlocks();
+    const srcs = blocks.map(srcOf);
+    if (!srcs.some(t => ko(t) > 0)) return;
+    const d = kaRecOf(true), sig = srcs.join('\n');
+    if (sig === kaSig) return;
+    kaSig = sig;
+    kaWith(d, () => {
+      blocks.forEach((el, i) => {
+        const src = srcs[i];
+        if (ko(src) > 0) { if (!d.order.includes(src)) { d.order.push(src); d.meta[src] = { group: groupOf(el) }; } }
+        else if (d.map[src] == null) { d.map[src] = src; d.meta[src] = Object.assign(d.meta[src] || {}, { html: tagsToHtml(el, src) }); }
+      });
+      recordScene(srcs, sceneLayout(blocks));
+    });
+    clearTimeout(kaRecTick.t);
+    kaRecTick.t = setTimeout(() => GM_setValue('kachatrec', d), 800);
+  }
+  // チャットの訳を入れた話は、スクロールするだけで訳を出す（「原」を押したら、次に「訳」を押すまで出さない）
+  function kaShowTick() {
+    if (kaShowOff || document.hidden || liveBusy || busy || ui.isOpen()) return;
+    const k = liveKey();
+    if (!liveData || liveData.key !== k) {
+      // 記録がない画面（漫画など）では何も作らない。話が変わったときに1回だけ、チャットの訳があるか見る
+      if (kaSeen === k) return;
+      kaSeen = k;
+      const d = GM_getValue(k, null);
+      if (!d || !d.chat) return;
+      kaLoad();
+    }
+    if (!liveData.chat) return;
+    let n = 0;
+    for (const el of kaVisible()) {
+      const src = serialize(el);
+      if (ko(src) < 1 || liveData.map[src] == null) continue;
+      applyLive(el, src); applyText(el, liveData.map[src], src); n++;
+    }
+    if (n) { ui.fabLabel('原'); liveSave(); }
+  }
+  if (isKakao()) {
+    const rt = () => { try { kaRecTick(); } catch (e) { console.warn(e); } };
+    setInterval(rt, 300);
+    addEventListener('scroll', rt, { passive: true, capture: true }); // 速いスクロールでも抜けにくいように
+    setInterval(() => { try { kaShowTick(); } catch (e) { console.warn(e); } }, 500);
+  }
+  async function kaSend() {
+    const srcs = kaSrcs();
+    if (!srcs.length) return ui.toast('まだ記録した文がありません。話の最初から最後までスクロールしてから押してください', 6000);
+    // 記録を、この話の訳の記録へ移す
+    const d = JSON.parse(JSON.stringify(kaRecOf(true)));
+    kaLoad();
+    d.map = Object.assign({}, d.map, liveData.map); d.meta = Object.assign({}, d.meta, liveData.meta);
+    if (liveData.chat) d.chat = liveData.chat;
+    liveData = d;
+    const c = cfg(), u = buildUser(c, '', '', '', srcs.map((t, i) => `[[${i + 1}]] ${t}`).join('\n\n'));
+    liveData.chatSrcs = srcs; // 返事の番号と文の対応（あとで開き直して貼っても合うように）
+    liveSave();
+    return chatShare(`${sysNum()}\n\n${u.ctx}${u.msg}\n\n${chatMemoAsk(c, srcs.map(stripTags).join('\n\n'))}`, `${srcs.length}文`);
+  }
+  async function kaTake(raw) {
+    kaLoad();
+    const srcs = liveData.chatSrcs;
+    if (!srcs || !srcs.length) return ui.toast('この話はまだ送っていません。送った話を開いてから貼ってください', 6000);
+    const { tr: trText, memo } = chatSplit(raw);
+    const m = parseNum(trText);
+    const tr = srcs.map((src, i) => (m.has(i + 1) ? clean(m.get(i + 1), src) : null));
+    const n = tr.filter(t => t).length;
+    if (!n) return ui.toast('番号付きの訳（[[1]] など）が見つかりませんでした。返事を全部コピーして貼ってください', 6000);
+    restoreText();
+    srcs.forEach((src, i) => {
+      if (!tr[i]) return;
+      liveData.map[src] = tr[i];
+      liveData.meta[src] = Object.assign(liveData.meta[src] || {}, { html: escHtml(stripTags(tr[i])) }); // 装飾は、画面に出たときに入れ直す
+    });
+    liveData.chat = 1; kaShowOff = false;
+    liveSave();
+    saveTail(tr.filter(Boolean).join('\n'));
+    const memoMsg = chatMemoSave(memo, srcs.map(stripTags).join('\n\n'));
+    const miss = srcs.length - n, bad = tr.filter((t, i) => t && needsFix(t, srcs[i])).length;
+    ui.toast(`チャットの訳を入れました（${n}/${srcs.length}文${miss ? `・${miss}文は返事になく原文のまま` : ''}${bad ? `・${bad}文は崩れていそう` : ''}${memoMsg}）。最初に戻ってスクロールすると訳が出ます`, 8000);
+    return true;
+  }
+
   async function chatTake(raw) {
-    if (/page\.kakao/.test(location.host)) return ui.toast('カカオページでは、チャットで訳すのは使えません（イカ墨ノベルやリディで使ってね）');
+    if (isKakao()) return kaTake(raw);
     const { tr: trText, memo } = chatSplit(raw);
     if (inPlaceOn) restore();
     const got = await chatCollect();
@@ -4359,12 +4500,7 @@ ${body}</main></body></html>`;
     GM_setValue(key, tr);
     saveParas(srcs, tr);
     saveTail(tr.filter(t => t != null).join('\n'));
-    let memoMsg = '';
-    if (memo) {
-      const c = cfg(), old = GM_getValue(sheetKey(), '');
-      const sheet = cutMemo(keepLocks(old, glossFix(glossFor(c, src), keepPronouns(old, memo))), 6000);
-      if (sheet) { GM_setValue(sheetKey(), sheet); memoMsg = '・作品メモも更新'; }
-    } else memoMsg = '・作品メモは返事になかったので前のまま';
+    const memoMsg = chatMemoSave(memo, src);
     markBad(els, tr, srcs);
     const miss = els.length - n, bad = tr.filter((t, i) => t != null && needsFix(t, srcs[i])).length;
     ui.toast(`チャットの訳を入れました（${n}/${els.length}段落${miss ? `・${miss}段落は返事になく原文のまま` : ''}${bad ? `・${bad}段落は崩れていそう` : ''}${memoMsg}）`, 7000);
@@ -5496,6 +5632,17 @@ ${body}</main></body></html>`;
         const b2 = mk('button', 'display:block;width:100%;margin:8px 0 0;padding:12px 14px;font:600 15px/1.5 system-ui,sans-serif', '取り込む（訳を表示して、作品メモも更新）');
         b2.dataset.a = 'chatTake';
         const p4 = mk('p', 'font-size:13px;opacity:.75', '同じチャットで5〜10話くらい続けたら、新しいチャットにすると軽くなる（メモは毎回入るので、流れは途切れない）。');
+        if (isKakao()) {
+          GM_setValue('kachatOn', true); // これ以降、カカオの話はスクロールするだけで原文を記録する
+          const k = kaInfo();
+          const q = mk('p', '', '① この話を最初から最後までスクロールする（原文は自動で記録される）');
+          const q2 = mk('p', 'font-size:13px;opacity:.75', k.n ? `記録した文：${k.n}文（最後：「${k.last}」）。最後の文が話の終わりなら次へ` : '記録した文：まだなし。この画面を閉じてスクロールする');
+          b1.textContent = trUI('② 送る文を作ってClaudeへ'); b1.className = k.n ? 'primary' : '';
+          p3.textContent = trUI('③ 同じ話を開いたまま、Claudeの返事を全部コピーして、ここに貼る');
+          b2.textContent = trUI('取り込む（スクロールすると訳が出る・作品メモも更新）');
+          text.replaceChildren(p1, q, q2, b1, p2, p3, ta, b2, p4);
+          return;
+        }
         text.replaceChildren(p1, b1, p2, p3, ta, b2, p4);
       },
       settings,
