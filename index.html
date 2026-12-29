@@ -17850,6 +17850,41 @@ if(typeof openKoMenu === 'function'){
   };
 }
 /* ══════ 原文の下に入れるここまで ══════ */
+/* ══════ イカ墨翻訳の「まとめてコピー・まとめて取り込み」：話の一覧と本文を渡す ══════ */
+// イカ墨翻訳（10.8.6〜）が epsWant を送ってきたら、epsHave で答える。本のデータは書き換えない（ページは写しを使う）。
+//  mode 'list'：eid の話から先の話（話数の順・下書きは除く）の一覧 ／ mode 'html'：eid の話の本文（読書画面と同じ作り）
+function kzmuBook(nid){ return state.novel && state.novel.id === nid ? state.novel : (state.library || []).find(n => n.id === nid); }
+function kzmuList(n, eid){
+  const eps = (n.episodes || []).map((e, i) => ({ e, i })).filter(x => x.e && !x.e.draft);
+  eps.sort((a, b) => ((a.e.number || 0) - (b.e.number || 0)) || (a.i - b.i));
+  const k = eps.findIndex(x => x.e.id === eid);
+  return k < 0 ? [] : eps.slice(k).map(x => ({ eid: x.e.id, title: x.e.title || '' }));
+}
+function kzmuHtml(ep){
+  let pages;
+  try{ pages = JSON.parse(JSON.stringify(ep.pages || [])); }catch(_){ return ''; }
+  const box = document.createElement('div');
+  pages.forEach((pg, pi) => { try{ box.appendChild(createPageElBase(pi, pg)); }catch(err){ console.warn('kz multi page', err); } });
+  box.querySelectorAll('[id]').forEach(x => x.removeAttribute('id'));   // 読書画面の目印と重ならないように
+  box.querySelectorAll('[contenteditable]').forEach(x => x.removeAttribute('contenteditable'));
+  box.querySelectorAll('.page-hint,.pnl,button').forEach(x => x.remove());
+  return box.innerHTML;
+}
+window.addEventListener('message', e => {
+  try{
+    if(e.origin !== location.origin || typeof e.data !== 'string' || !e.data.startsWith('kztlNovel:')) return;
+    const d = JSON.parse(e.data.slice(10));
+    if(!d || d.type !== 'epsWant' || !d.req) return;
+    const n = kzmuBook(d.nid), out = { type: 'epsHave', v: 1, req: d.req, ok: false };
+    if(n){
+      out.book = n.title || '';
+      if(d.mode === 'list'){ out.list = kzmuList(n, d.eid); out.ok = out.list.length > 0; }
+      else{ const ep = (n.episodes || []).find(x => x.id === d.eid); if(ep){ out.title = ep.title || ''; out.html = kzmuHtml(ep); out.ok = !!out.html; } }
+    }
+    window.postMessage('kztlNovel:' + JSON.stringify(out), location.origin);
+  }catch(err){ console.warn('kz multi', err); }
+});
+/* ══════ まとめてコピー・取り込みここまで ══════ */
 
 /* ══════ よく使う色（自分で選んだ色を覚える） ══════ */
 // 「テキストの色」「囲み」で「自分で選ぶ」から選んだ色を、新しい順に8色まで覚えて、色の一覧に並べる。

@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.8.5
+// @version      10.8.6
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -573,7 +573,9 @@ const KZ_ALERT = (m) => window.alert(m), KZ_CONFIRM = (m) => window.confirm(m);
   const langSticky = new Map();
   const resetLang = () => { langCache.at = 0; langSticky.clear(); };
   let langCache = { at: 0, id: '', lang: 'ko' };
+  let langForce = ''; // 画面に出していない話を扱う間だけ、その話の言語にする
   function curLang() {
+    { let lf = ''; try { lf = langForce; } catch { /* 準備前 */ } if (lf) return lf; }
     // 次の話の先読み中（目印を次の話にしている間）は、今の画面の言語を使う
     // （画面には訳した今の話が出ているので、次の話の言語として判定すると漢字の多い日本語を中国語と間違える）
     let ovr = null; try { ovr = markOverride; } catch { /* 準備前 */ }
@@ -1888,7 +1890,9 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
     for (const [k, ln] of lock) if (!seen.has(k)) out.push('🔒' + ln);
     return out.join('\n');
   }
+  let sheetForce = null, tailForce = null; // まとめてコピー用：メモと前の話の訳の代わりに目印を入れる
   const getSheet = () => {
+    if (sheetForce != null) return sheetForce;
     let v = GM_getValue(sheetKey(), '');
     if (!v) { // 前のバージョンの保存場所から引き継ぐ
       const old = GM_getValue(oldSheetKey(), '');
@@ -1940,6 +1944,7 @@ ${curLang() === 'ko' ? '- 敬語かタメ口かは、人物の設定やメモで
   }
 
   function prevTail() {
+    if (tailForce != null) return tailForce;
     const v = GM_getValue(tailKey(), null);
     return v && v.ep !== pageId() ? v.text : '';
   }
@@ -3967,6 +3972,19 @@ ${body}</main></body></html>`;
   // イカ墨ノベルが「訳だけの本を作る／原文の下の訳に入れる」を選べるように。訳はイカ墨ノベルの段落（data-pi・data-qi）ごとに渡す。
   // 本棚に送る「send」とは別の知らせ（inapp）なので、訳した話がまた送られてくる、のくり返しにはならない。
   // 古いイカ墨ノベルは inapp を知らないので、何も起きない（今まで通り）
+  function inAppItems(ps) {
+    const items = [];
+    for (const p of ps) {
+      if (p.dataset.type && p.dataset.type !== 'text') continue;
+      const c = p.cloneNode(true);
+      c.querySelectorAll('.ko-tr, rt, rp, script, style, textarea, button').forEach(x => x.remove());
+      [c, ...c.querySelectorAll('*')].forEach(x => { for (const a of [...x.attributes]) if (/^(data-|on|class$|id$|contenteditable$|lang$)/i.test(a.name)) x.removeAttribute(a.name); });
+      const text = noWm(c.textContent).replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      items.push({ pi: +p.dataset.pi, qi: +p.dataset.qi, text, html: noWm(c.innerHTML) });
+    }
+    return items;
+  }
   let inAppLast = '';
   function inAppReport() {
     if (OUT_X || location.host !== 'ikazu23.github.io' || window.top !== window.self) return;
@@ -3983,16 +4001,7 @@ ${body}</main></body></html>`;
       if (p && body.contains(p)) { ps.add(p); continue; }
       if (el.querySelectorAll) el.querySelectorAll('[data-qi][data-pi]').forEach(q => { if (body.contains(q)) ps.add(q); });
     }
-    const items = [];
-    for (const p of ps) {
-      if (p.dataset.type && p.dataset.type !== 'text') continue;
-      const c = p.cloneNode(true);
-      c.querySelectorAll('.ko-tr, rt, rp, script, style, textarea, button').forEach(x => x.remove());
-      [c, ...c.querySelectorAll('*')].forEach(x => { for (const a of [...x.attributes]) if (/^(data-|on|class$|id$|contenteditable$|lang$)/i.test(a.name)) x.removeAttribute(a.name); });
-      const text = noWm(c.textContent).replace(/\s+/g, ' ').trim();
-      if (!text) continue;
-      items.push({ pi: +p.dataset.pi, qi: +p.dataset.qi, text, html: noWm(c.innerHTML) });
-    }
+    const items = inAppItems(ps);
     if (!items.length) return;
     const msg = { type: 'inapp', v: 1, nid: d.kztlWork, eid: d.kztlEp, eng: provName(), items };
     const sig = hash(JSON.stringify(msg));
@@ -4503,7 +4512,131 @@ ${body}</main></body></html>`;
     return true;
   }
 
-  async function chatTake(raw) {
+  // ---------- まとめて翻訳：10話分をまとめてコピー → ページが1話ずつ訳す → 目印つきの訳を貼ると、その話に入る（イカ墨ノベルだけ） ----------
+  const MULTI_N = 10;
+  const onNovel = () => location.host === 'ikazu23.github.io' && window.top === window.self && !OUT_X;
+  const novelPost = o => (typeof unsafeWindow !== 'undefined' ? unsafeWindow : window).postMessage('kztlNovel:' + JSON.stringify(o), location.origin);
+  function askNovel(o) { // イカ墨ノベルに聞いて、答えを待つ
+    return new Promise((ok, ng) => {
+      const req = Math.random().toString(36).slice(2);
+      const on = e => {
+        if (e.origin !== location.origin || typeof e.data !== 'string' || !e.data.startsWith('kztlNovel:')) return;
+        let d; try { d = JSON.parse(e.data.slice(10)); } catch { return; }
+        if (d && d.type === 'epsHave' && d.req === req) { end(); ok(d); }
+      };
+      const t = setTimeout(() => { end(); ng(new Error('イカ墨ノベルが古いようです。ノベルも新しくして、開き直してください')); }, 8000);
+      const end = () => { clearTimeout(t); window.removeEventListener('message', on); };
+      window.addEventListener('message', on);
+      novelPost(Object.assign({ type: 'epsWant', v: 1, req }, o));
+    });
+  }
+  // 画面に出していない話の段落を集めて fn に渡す（読んでいる画面には出さない）。fn は待たない処理だけ
+  async function withEp(nid, eid, fn) {
+    const d = await askNovel({ mode: 'html', nid, eid });
+    if (!d.ok) throw new Error('話が見つかりません');
+    const box = document.createElement('div'), mb = markedBody();
+    box.className = 'kztl-prefetch'; box.setAttribute('aria-hidden', 'true');
+    box.style.cssText = `position:fixed;left:-30000px;top:0;width:${(mb && mb.clientWidth) || innerWidth}px;opacity:0;pointer-events:none;z-index:-1;`;
+    box.innerHTML = d.html;
+    box.querySelectorAll('.page.hidden').forEach(p => p.classList.remove('hidden'));
+    box.querySelectorAll('.subpage-group').forEach(g => g.classList.add('active'));
+    document.body.appendChild(box);
+    try {
+      await prepBodies(cfg(), [box]);
+      const t = box.textContent, n = re => (t.match(re) || []).length;
+      const lang = n(/[가-힣]/g) >= 20 ? 'ko' : n(/[\u3040-\u30ff]/g) < 5 && n(/[\u4e00-\u9fff]/g) >= 20 ? 'zh' : '';
+      if (!lang) return null; // 訳す原文がない（訳した話・挿絵だけの話など）
+      langForce = lang; markOverride = { kztlWork: nid, kztlTitle: d.book || '', kztlEp: eid, kztlEpTitle: d.title || '' };
+      try {
+        const els = collectParas(box).filter(el => !inNonBody(el, box) && !isUiWord(el.textContent));
+        return fn({ els, srcs: els.map(serialize), title: d.title || '', book: d.book || '' });
+      } finally { langForce = ''; markOverride = null; }
+    } finally { box.remove(); }
+  }
+  let multiBusy = false;
+  async function multiCopy() {
+    const nid = mark().kztlWork, eid = mark().kztlEp;
+    if (!onNovel() || !nid || !eid) return ui.toast('イカ墨ノベルで話を開いてから押してください');
+    if (multiBusy) return;
+    multiBusy = true;
+    try {
+      const { list } = await askNovel({ mode: 'list', nid, eid });
+      const eps = []; let skip = 0, sys = '', ask = '', book = '', memo = '', tail = '', size = 0;
+      for (const it of (list || []).slice(0, 60)) {
+        if (eps.length >= MULTI_N || size > 330000) break;
+        ui.toast(`まとめています… ${eps.length + 1}話目`, 8000);
+        const r = await withEp(nid, it.eid, ({ srcs, title, book: bk }) => {
+          if (!srcs.length) return null;
+          const pm = getParaMap();
+          if (srcs.filter(x => pm[x] != null).length >= srcs.length * 0.9) return { done: true };
+          const c = cfg(), real = getSheet();
+          if (!eps.length) { memo = real; tail = prevTail(); book = bk; sys = sysNum(); }
+          // メモと前の話の訳は話ごとに変わるので、目印にしておき、ページが入れる
+          sheetForce = real || '@@MEMO@@'; tailForce = '@@TAIL@@';
+          try {
+            const u = buildUser(c, '', '', '', srcs.map((t, i) => `[[${i + 1}]] ${t}`).join('\n\n'));
+            const sp = sheetPlain(real).trim();
+            if (!ask) { sheetForce = '@@MARKED@@'; ask = chatMemoAsk(c, ''); }
+            return { eid: it.eid, title, n: srcs.length, head: sp ? u.ctx.replace(sp, () => '@@MEMO@@') : u.ctx, body: u.msg };
+          } finally { sheetForce = null; tailForce = null; }
+        });
+        if (!r) continue;
+        if (r.done) { skip++; continue; }
+        eps.push(r); size += r.head.length + r.body.length;
+      }
+      if (!eps.length) return ui.toast(skip ? 'この先の話は、もう訳してあります' : '訳す原文が見つかりません', 5000);
+      GM_setClipboard('【イカ墨まとめて翻訳】\n' + JSON.stringify({ v: 1, b: Date.now().toString(36), nid, book, sys, ask, memo, tail, eps }) + '\n【/イカ墨まとめて翻訳】', 'text');
+      const nm = e => e.title.slice(-14);
+      ui.toast(`${eps.length}話分をコピーしました（${nm(eps[0])}〜${nm(eps[eps.length - 1])}${skip ? `・訳してある${skip}話は飛ばした` : ''}）`, 7000);
+      return true;
+    } catch (e) { ui.toast('まとめられませんでした：' + (e && e.message || e), 6000); } finally { multiBusy = false; }
+  }
+  const multiMarks = raw => [...String(raw).matchAll(/【イカ墨訳 ([^|】]+)\|(\d+)\|([^|】]+)\|([^|】]+)】/g)];
+  // 作品メモと「前の話の終わり」は、同じまとまりの中で、先の話のものを前の話のもので上書きしない
+  function multiNewer(nid, b, i) {
+    const k = 'chatMB:ikasumi:' + nid, o = GM_getValue(k, null);
+    if (o && o.b === b && o.i > i) return false;
+    GM_setValue(k, { b, i }); return true;
+  }
+  async function multiTake(raw, ms) {
+    if (!onNovel()) { ui.toast('まとめて訳した訳は、イカ墨ノベルで貼ってください', 5000); return; }
+    let okN = 0, miss = 0, bad = 0, ng = 0;
+    for (let k = 0; k < ms.length; k++) {
+      const b = ms[k][1], ii = +ms[k][2], nid = decodeURIComponent(ms[k][3]), eid = decodeURIComponent(ms[k][4]);
+      const body = raw.slice(ms[k].index + ms[k][0].length, k + 1 < ms.length ? ms[k + 1].index : undefined);
+      const { tr: trText, memo } = chatSplit(body), m = parseNum(trText);
+      if (!m.size) { ng++; continue; }
+      try {
+        if (mark().kztlWork === nid && mark().kztlEp === eid && markedBody()) { // 今開いている話：いつもの取り込み（画面にも出す）
+          if (await chatTake(body, !multiNewer(nid, b, ii))) okN++; else ng++;
+          continue;
+        }
+        const r = await withEp(nid, eid, ({ els, srcs }) => {
+          const tr = srcs.map((x, i) => (m.has(i + 1) ? clean(m.get(i + 1), x) : null));
+          if (!tr.some(Boolean)) return null;
+          saveParas(srcs, tr);
+          if (multiNewer(nid, b, ii)) { saveTail(tr.filter(x => x != null).join('\n')); chatMemoSave(memo, srcs.map(stripTags).join('\n\n')); }
+          const ps = new Set();
+          els.forEach((el, i) => {
+            if (tr[i] == null) return;
+            rebuild(el, tr[i]);
+            const p = el.closest('[data-qi][data-pi]');
+            if (p) ps.add(p); else el.querySelectorAll('[data-qi][data-pi]').forEach(q => ps.add(q));
+          });
+          const items = inAppItems(ps);
+          if (items.length) novelPost({ type: 'inapp', v: 1, nid, eid, eng: provName(), items });
+          return { miss: tr.filter(x => x == null).length, bad: tr.filter((x, i) => x != null && needsFix(x, srcs[i])).length };
+        });
+        if (r) { okN++; miss += r.miss; bad += r.bad; } else ng++;
+      } catch (e) { ng++; console.warn(e); }
+    }
+    ui.toast(okN ? `${okN}話分の訳を入れました${miss ? `・${miss}段落は抜けている` : ''}${bad ? `・${bad}段落は崩れていそう` : ''}${ng ? `・${ng}話は入らなかった` : ''}` : '入れられませんでした。その本がこの端末のイカ墨ノベルにあるか確かめてください', 7000);
+    return okN > 0;
+  }
+
+  async function chatTake(raw, keepMemo) {
+    const ms = multiMarks(raw);
+    if (ms.length) return multiTake(raw, ms);
     if (isKakao()) return kaTake(raw);
     const { tr: trText, memo } = chatSplit(raw);
     if (inPlaceOn) restore();
@@ -4520,8 +4653,8 @@ ${body}</main></body></html>`;
     lastCacheBase = 'cache2:' + hash(pageLoc() + src); lastSrcs = srcs;
     GM_setValue(key, tr);
     saveParas(srcs, tr);
-    saveTail(tr.filter(t => t != null).join('\n'));
-    const memoMsg = chatMemoSave(memo, src);
+    if (!keepMemo) saveTail(tr.filter(t => t != null).join('\n'));
+    const memoMsg = keepMemo ? '' : chatMemoSave(memo, src);
     markBad(els, tr, srcs);
     try { snapshotEp(); } catch { /* 知らせられなくても、訳は表示されている */ } // すぐイカ墨ノベルに知らせる（原文の下の訳・訳だけの本）
     const miss = els.length - n, bad = tr.filter((t, i) => t != null && needsFix(t, srcs[i])).length;
@@ -4952,7 +5085,8 @@ ${body}</main></body></html>`;
       .chq button { min-height: 44px; font: 600 14px/1.2 system-ui, sans-serif; cursor: pointer; }
       .chq-tab { border: 0; border-radius: 0 14px 14px 0; padding: 0 12px 0 10px; color: #fff; background: rgba(47,127,128,.82); box-shadow: 0 2px 8px rgba(0,0,0,.2); touch-action: none; user-select: none; -webkit-user-select: none; }
       .chq-box { box-sizing: border-box; width: min(300px, calc(100vw - 24px)); margin-left: 8px; padding: 10px; border-radius: 14px; background: #fff; color: #1d2423; border: 1px solid #cfdada; box-shadow: 0 6px 24px rgba(0,0,0,.25); display: grid; gap: 8px; }
-      .chq-copy { border: 0; border-radius: 10px; color: #fff; background: #2f7f80; }
+      .chq-copy, .chq-multi { border: 0; border-radius: 10px; color: #fff; background: #2f7f80; }
+      .chq .chq-multi { color: #1f5c5d; background: #d9ecec; }
       .chq-in { box-sizing: border-box; width: 100%; min-height: 60px; padding: 10px; border: 1px dashed #2f7f80; border-radius: 10px; font: 16px/1.4 system-ui, sans-serif; color: #1d2423; background: #f4f9f9; resize: none; }
       .chq-x { border: 0; background: transparent; color: #55706f; }
       .dock { --ac: #5465e8; --ac2: #3b4bd0; --on: #12a58a; --on2: #0b8a73;
@@ -5226,7 +5360,8 @@ ${body}</main></body></html>`;
     <div class="chq" hidden>
       <button class="chq-tab" aria-expanded="false" aria-label="チャットで訳すショートカット">チャット</button>
       <div class="chq-box" hidden>
-        <button class="chq-copy">送る文をコピー</button>
+        <button class="chq-copy">この話をコピー</button>
+        <button class="chq-multi" hidden>ここから10話まとめてコピー</button>
         <textarea class="chq-in" rows="2" placeholder="訳をここに貼る（自動で入る）" aria-label="訳をここに貼る"></textarea>
         <button class="chq-x" aria-label="閉じる">閉じる</button>
       </div>
@@ -5260,8 +5395,9 @@ ${body}</main></body></html>`;
       try {
         const v = document.querySelector('[data-kztl-body]');
         on = !OUT_X && window.top === window.self && !!GM_getValue('chatQuick', false) &&
-          (location.host === 'ikazu23.github.io' ? !!mark().kztlEp && !(v && v.classList.contains('edit-mode')) : /\/(viewer|view)(\/|$)/.test(location.pathname));
+          (location.host === 'ikazu23.github.io' ? (!!mark().kztlEp && !(v && v.classList.contains('edit-mode'))) || document.body.classList.contains('toc-mode') : /\/(viewer|view)(\/|$)/.test(location.pathname));
       } catch { /* 出さない */ }
+      if (on) { const ep = !onNovel() || !!mark().kztlEp; root.querySelector('.chq-copy').hidden = !ep; root.querySelector('.chq-multi').hidden = !ep || !onNovel(); }
       if (chq.hidden === on) { chq.hidden = !on; if (!on) chqOpen(false); }
     };
     let chqBusy = false;
@@ -5281,6 +5417,7 @@ ${body}</main></body></html>`;
     chqTab.addEventListener('click', () => { if (chqDrag && chqDrag.m) return; if (isKakao()) GM_setValue('kachatOn', true); chqOpen(true); });
     root.querySelector('.chq-x').addEventListener('click', () => chqOpen(false));
     root.querySelector('.chq-copy').addEventListener('click', () => { Promise.resolve(chatSend(true)).catch(e => ui.toast('コピーできませんでした：' + (e && e.message || e), 5000)); });
+    root.querySelector('.chq-multi').addEventListener('click', () => { multiCopy(); });
     chqIn.addEventListener('paste', e => { const t = e.clipboardData && e.clipboardData.getData('text/plain'); if (t) { e.preventDefault(); chqTake(t); } });
     let chqTimer = 0; // キーボードの貼り付け候補などは paste にならないので、入った文を見る
     chqIn.addEventListener('input', () => { clearTimeout(chqTimer); chqTimer = setTimeout(() => { if (chqIn.value.trim()) chqTake(chqIn.value); }, 500); });
