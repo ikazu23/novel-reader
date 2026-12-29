@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.9.0
+// @version      10.9.1
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -4759,10 +4759,62 @@ ${body}</main></body></html>`;
     return true;
   }
 
+  // 番号が [[1]] から数え直されている返事（1話ずつコピーした2話分・Claudeが番号を付け直したとき）を、話ごとに分ける
+  function chatSections(raw) {
+    const t = String(raw).replace(/［［\s*([0-9０-９]+)\s*］］/g, (_, d) => `[[${d.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))}]]`);
+    const cut = [0]; let prev = 0, end = 0;
+    for (const m of t.matchAll(/\[\[(\d+)\]\]/g)) {
+      const n = +m[1];
+      if (n === 1 && prev > 1) { const k = t.lastIndexOf('[[語り手]]', m.index); cut.push(k > end ? k : m.index); }
+      prev = n; end = m.index;
+    }
+    return cut.map((a, i) => t.slice(a, cut[i + 1]));
+  }
+  // 訳と原文の数字（話数・段落の中の数）を見比べて、その話の訳かどうかを確かめる
+  function secFits(m, srcs) {
+    const max = Math.max(...m.keys());
+    if (max > srcs.length) return 0;
+    const dig = x => (stripTags(String(x)).replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/(\d),(?=\d{3})/g, '$1').match(/\d+/g) || []).join(' ');
+    let all = 0, hit = 0;
+    for (const [n, x] of m) { const a = dig(srcs[n - 1]); if (!a) continue; all++; if (a === dig(x)) hit++; }
+    if (all && hit / all < 0.6) return 0;
+    if (max === srcs.length) return 2 + (all ? hit / all : 0);
+    return all >= 2 ? hit / all : 0; // 途中で切れた訳は、数字が合うときだけ
+  }
+  // 話ごとに分けた訳を、合う話に入れる。どの話か決められないときは入れない
+  async function sectionsTake(secs) {
+    const st = slotsGet(), nid0 = mark().kztlWork, eid0 = mark().kztlEp;
+    const cand = [], seen = new Set();
+    const add = (nid, eid, title) => { const k = nid + '|' + eid; if (nid && eid && !seen.has(k)) { seen.add(k); cand.push({ nid, eid, title }); } };
+    Object.values(st.m).filter(x => !x.done).sort((a, b) => b.grp - a.grp || a.seq - b.seq).slice(0, 6).forEach(x => add(x.nid, x.eid, x.title)); // コピーして待っている話
+    if (nid0 && eid0) { try { const { list } = await askNovel({ mode: 'list', nid: nid0, eid: eid0 }); (list || []).slice(0, 12).forEach(x => add(nid0, x.eid, x.title)); } catch { /* 待っている話だけで探す */ } }
+    const parts = secs.map(x => { const s = chatSplit(x); return { m: parseNum(s.tr), memo: s.memo }; }).filter(p => p.m.size);
+    for (const c of cand) {
+      if (parts.every(p => p.to && p.fit > 2)) break;
+      const srcs = await withEp(c.nid, c.eid, d => d.srcs).catch(() => null);
+      if (!srcs || !srcs.length) continue;
+      const best = parts.map(p => ({ p, f: secFits(p.m, srcs) })).filter(x => x.f > (x.p.fit || 0)).sort((a, b) => b.f - a.f)[0];
+      if (best) { best.p.to = c; best.p.fit = best.f; best.p.n = srcs.length; }
+    }
+    const ok = parts.filter(p => p.to), ng = parts.length - ok.length;
+    if (!ok.length) return ui.toast(`${parts.length}話分の訳のようですが、どの話か分かりませんでした。1つ目の話を開いてから、もう一度貼ってください`, 7000);
+    let out = '';
+    ok.forEach(p => {
+      st.seq++;
+      Object.values(st.m).forEach(x => { if (x.nid === p.to.nid && x.eid === p.to.eid && p.m.size >= p.n) { x.done = 1; delete x.got; } });
+      out += `【イカ墨訳 q|${st.seq}|${encodeURIComponent(p.to.nid)}|${encodeURIComponent(p.to.eid)}】\n${[...p.m].map(([n, t]) => `[[${n}]] ${t}`).join('\n\n')}\n\n${p.memo ? `【作品メモ】\n${p.memo}\n【/作品メモ】\n` : ''}`;
+    });
+    if (!await multiTake(out, multiMarks(out))) return;
+    slotsPut(st);
+    ui.toast(`${ok.length}話分の訳を入れました（${ok.map(p => `${p.to.title.slice(-14)}${p.m.size < p.n ? `：${p.n - p.m.size}段落は抜けている` : ''}`).join('・')}）${ng ? `。残りの${ng}話分は、どの話か分からず入れていません` : ''}`, 8000);
+    return true;
+  }
+
   async function chatTake(raw, keepMemo) {
     const ms = multiMarks(raw);
     if (ms.length) return multiTake(raw, ms);
     if (slotHit(raw)) return slotTake(raw);
+    if (onNovel()) { const secs = chatSections(raw); if (secs.length > 1) return sectionsTake(secs); }
     if (isKakao()) return kaTake(raw);
     const { tr: trText, memo } = chatSplit(raw);
     if (inPlaceOn) restore();
