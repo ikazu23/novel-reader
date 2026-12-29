@@ -71,6 +71,29 @@ public final class KzBridge {
         });
     }
 
+    /**
+     * コピーしてある文を読む（「訳を貼り付ける」「貼り付け」を押したとき）。
+     * リディ・カカオなどのサイトでは、番号付きの訳（[[1]] など）のときだけ渡す。それ以外は中身を渡さず "" にする。
+     * 読めなかったときは null
+     */
+    @JavascriptInterface public String paste(String t) {
+        if (!ok(t)) return null;
+        try {
+            java.util.concurrent.FutureTask<String> f = new java.util.concurrent.FutureTask<>(() -> {
+                ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+                ClipData d = cm == null ? null : cm.getPrimaryClip();
+                if (d == null || d.getItemCount() == 0) return "";
+                CharSequence s = d.getItemAt(0).getText();
+                return s == null ? "" : s.toString();
+            });
+            act.runOnUiThread(f);
+            String s = f.get(3, java.util.concurrent.TimeUnit.SECONDS);
+            if (!isMain && !PASTE_OK.matcher(s).find()) return "";
+            return s;
+        } catch (Throwable e) { return null; }
+    }
+    private static final java.util.regex.Pattern PASTE_OK = java.util.regex.Pattern.compile("\\[\\[\\d+\\]\\]");
+
     /** ファイルを「ダウンロード」フォルダに保存する（書き出し） */
     @JavascriptInterface public void save(String t, final String name, final String mime, final String b64) {
         if (!ok(t)) return;

@@ -96,6 +96,16 @@
     }
   };
   function GM_setClipboard(t) { N.clip(T, String(t)); }
+  // コピーしてある文を読む（ボタンを押した直後だけ）。読めないアプリ（古い版・iPhone版・PC版）では用意しない
+  if (KZ_MAIN && typeof N.paste === 'function') {
+    GM.kzPaste = function () {
+      var ua = navigator.userActivation;
+      if (ua && !ua.isActive) return null;
+      try { var s = N.paste(T); return typeof s === 'string' ? s : null; } catch (e) { return null; }
+    };
+    // イカ墨ノベルの編集画面の「貼り付け」からも使う（ほかのサイトには出さない）
+    if (location.protocol === 'https:' && location.host === 'ikazu23.github.io' && window.top === window.self) window.kzPaste = GM.kzPaste;
+  }
 
   // ── メニュー（拡張機能のメニューの代わり。開く画面の「≡」から出す） ──
   var menu = [];

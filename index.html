@@ -23303,6 +23303,12 @@ function edPaste(){
     sel.removeAllRanges();
     sel.addRange(state.ui.savedRange);
   }
+  // Androidのアプリ：アプリがコピーした文を読む（新しいアプリだけ。読めなければ今まで通り）
+  if(typeof window.kzPaste === 'function'){
+    const text = window.kzPaste();
+    if(text === ''){ showToast('クリップボードが空です'); return; }
+    if(text){ insertTextAtCursor(ed, text); save(); showToast('貼り付けました'); return; }
+  }
   // モダンブラウザ：Clipboard API
   if(navigator.clipboard&&navigator.clipboard.readText){
     navigator.clipboard.readText().then(text=>{
