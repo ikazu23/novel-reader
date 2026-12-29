@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.8.4
+// @version      10.8.5
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -4332,8 +4332,8 @@ ${body}</main></body></html>`;
       + `- 登場人物と繰り返し出る固有名詞だけ、最大50行・全体で5000字以内。既存の項目は矛盾がない限り変えない。\n\n`
       + `【現在の作品メモ（印付き）】\n${old || '（なし）'}`;
   }
-  async function chatSend() {
-    if (isKakao()) return kaSend();
+  async function chatSend(copyOnly) {
+    if (isKakao()) return kaSend(copyOnly);
     if (OUT_X) return ui.toast('チャットで訳すのは日本語に訳すときだけ使えます');
     if (inPlaceOn) restore();
     const got = await chatCollect();
@@ -4342,14 +4342,20 @@ ${body}</main></body></html>`;
     if ((got.src.match(/[\u3040-\u30FF]/g) || []).length > got.src.length * 0.1) return ui.toast('この画面は日本語のようです。原文の本（話）を開いてから押してください', 6000);
     const c = cfg();
     const u = buildUser(c, '', '', '', got.srcs.map((t, i) => `[[${i + 1}]] ${t}`).join('\n\n'));
-    return chatShare(`${sysNum()}\n\n${u.ctx}${u.msg}\n\n${chatMemoAsk(c, got.src)}`, `${got.els.length}段落`);
+    return chatShare(`${sysNum()}\n\n${u.ctx}${u.msg}\n\n${chatMemoAsk(c, got.src)}`, `${got.els.length}段落`, copyOnly);
   }
   // Androidのアプリの中だけ（iPhone版・PC版の kzNative はJavaScriptで作ったものなので、関数の中身で見分ける。PC表示にしていても効く）
   const chatIntentOk = () => {
     try { return !!window.kzNative && !window.Capacitor && window.top === window.self && /\[native code\]/.test(Function.prototype.toString.call(window.kzNative.clip)); } catch { return false; }
   };
   // 共有画面へ（使えなければコピー）。渡せたら true
-  async function chatShare(text, what) {
+  async function chatShare(text, what, copyOnly) {
+    let copied = false;
+    try { GM_setClipboard(text, 'text'); copied = true; } catch { /* コピーできない */ }
+    if (copyOnly) {
+      ui.toast(copied ? `送る文（${what}）をコピーしました` : 'コピーできませんでした', 4000);
+      return copied;
+    }
     const next = '返事が来たら全部コピーして、「チャットで訳す」の貼る欄に貼ってください';
     try {
       if (navigator.share) { await navigator.share({ title: 'イカ墨翻訳', text }); ui.toast(next, 6000); return true; }
@@ -4358,8 +4364,6 @@ ${body}</main></body></html>`;
     } catch (e) {
       if (e && (e.name === 'AbortError' || /cancel/i.test(e.message || ''))) return false;
     }
-    let copied = false;
-    try { GM_setClipboard(text, 'text'); copied = true; } catch { /* コピーできない */ }
     // Androidのアプリ版でリディ・カカオを開いている画面：共有の機能がないので、Androidに直接たのんで共有画面を出す（出なくてもコピーは済んでいる）
     if (chatIntentOk()) {
       ui.toast(`共有画面でClaudeを選んでください。出ないときは、コピー済みなのでチャットに貼ってください（${what}）`, 8000);
@@ -4461,7 +4465,7 @@ ${body}</main></body></html>`;
     addEventListener('scroll', rt, { passive: true, capture: true }); // 速いスクロールでも抜けにくいように
     setInterval(() => { try { kaShowTick(); } catch (e) { console.warn(e); } }, 500);
   }
-  async function kaSend() {
+  async function kaSend(copyOnly) {
     const srcs = kaSrcs();
     if (!srcs.length) return ui.toast('まだ記録した文がありません。話の最初から最後までスクロールしてから押してください', 6000);
     // 記録を、この話の訳の記録へ移す
@@ -4473,7 +4477,7 @@ ${body}</main></body></html>`;
     const c = cfg(), u = buildUser(c, '', '', '', srcs.map((t, i) => `[[${i + 1}]] ${t}`).join('\n\n'));
     liveData.chatSrcs = srcs; // 返事の番号と文の対応（あとで開き直して貼っても合うように）
     liveSave();
-    return chatShare(`${sysNum()}\n\n${u.ctx}${u.msg}\n\n${chatMemoAsk(c, srcs.map(stripTags).join('\n\n'))}`, `${srcs.length}文`);
+    return chatShare(`${sysNum()}\n\n${u.ctx}${u.msg}\n\n${chatMemoAsk(c, srcs.map(stripTags).join('\n\n'))}`, `${srcs.length}文`, copyOnly);
   }
   async function kaTake(raw) {
     kaLoad();
@@ -4944,6 +4948,13 @@ ${body}</main></body></html>`;
     const STYLE = `<style>
       :host { all: initial; }
       [hidden] { display: none !important; }
+      .chq { position: fixed; left: 0; bottom: 30%; z-index: 2147483646; font: 14px/1.4 system-ui, sans-serif; touch-action: none; }
+      .chq button { min-height: 44px; font: 600 14px/1.2 system-ui, sans-serif; cursor: pointer; }
+      .chq-tab { border: 0; border-radius: 0 14px 14px 0; padding: 0 12px 0 10px; color: #fff; background: rgba(47,127,128,.82); box-shadow: 0 2px 8px rgba(0,0,0,.2); touch-action: none; user-select: none; -webkit-user-select: none; }
+      .chq-box { box-sizing: border-box; width: min(300px, calc(100vw - 24px)); margin-left: 8px; padding: 10px; border-radius: 14px; background: #fff; color: #1d2423; border: 1px solid #cfdada; box-shadow: 0 6px 24px rgba(0,0,0,.25); display: grid; gap: 8px; }
+      .chq-copy { border: 0; border-radius: 10px; color: #fff; background: #2f7f80; }
+      .chq-in { box-sizing: border-box; width: 100%; min-height: 60px; padding: 10px; border: 1px dashed #2f7f80; border-radius: 10px; font: 16px/1.4 system-ui, sans-serif; color: #1d2423; background: #f4f9f9; resize: none; }
+      .chq-x { border: 0; background: transparent; color: #55706f; }
       .dock { --ac: #5465e8; --ac2: #3b4bd0; --on: #12a58a; --on2: #0b8a73;
         position: fixed; right: 16px; bottom: 18px; z-index: 2147483647; display: grid;
         grid-template-columns: auto auto; gap: 10px; align-items: center; justify-items: center;
@@ -5212,6 +5223,14 @@ ${body}</main></body></html>`;
       <i class="ildot" hidden></i>
     </div>
     <div class="ov-layer"></div>
+    <div class="chq" hidden>
+      <button class="chq-tab" aria-expanded="false" aria-label="チャットで訳すショートカット">チャット</button>
+      <div class="chq-box" hidden>
+        <button class="chq-copy">送る文をコピー</button>
+        <textarea class="chq-in" rows="2" placeholder="訳をここに貼る（自動で入る）" aria-label="訳をここに貼る"></textarea>
+        <button class="chq-x" aria-label="閉じる">閉じる</button>
+      </div>
+    </div>
     <div class="toast" hidden></div>
     <div class="card" hidden><button class="card-x" title="閉じる">×</button><div class="card-body"></div></div>
     <iframe class="panel" hidden title="翻訳パネル"></iframe>`);
@@ -5233,6 +5252,41 @@ ${body}</main></body></html>`;
 
     const $ = s => root.querySelector(s) || pd.querySelector(s);
     const copyBtn = $('.copy'), gearBtn = $('.gear'), saveBtn = $('.save');
+    // ---------- チャットで訳すショートカット（左端の「チャット」。設定した人だけ） ----------
+    const chq = root.querySelector('.chq'), chqTab = root.querySelector('.chq-tab'), chqBox = root.querySelector('.chq-box'), chqIn = root.querySelector('.chq-in');
+    const chqOpen = v => { chqBox.hidden = !v; chqTab.hidden = v; chqTab.setAttribute('aria-expanded', String(v)); };
+    const chqSync = () => {
+      let on = false;
+      try {
+        const v = document.querySelector('[data-kztl-body]');
+        on = !OUT_X && window.top === window.self && !!GM_getValue('chatQuick', false) &&
+          (location.host === 'ikazu23.github.io' ? !!mark().kztlEp && !(v && v.classList.contains('edit-mode')) : /\/(viewer|view)(\/|$)/.test(location.pathname));
+      } catch { /* 出さない */ }
+      if (chq.hidden === on) { chq.hidden = !on; if (!on) chqOpen(false); }
+    };
+    let chqBusy = false;
+    const chqTake = async raw => {
+      if (chqBusy) return;
+      if (!/\[\[\d+\]\]/.test(raw)) { chqIn.value = ''; ui.toast('番号付きの訳（[[1]] など）ではないようです。結果を全部コピーして貼ってください', 5000); return; }
+      chqBusy = true; chqIn.value = ''; chqIn.blur();
+      try { if (await chatTake(raw)) chqOpen(false); } catch (e) { ui.toast('取り込めませんでした：' + (e && e.message || e), 5000); } finally { chqBusy = false; }
+    };
+    const chqPos = b => { chq.style.bottom = Math.max(70, Math.min(innerHeight - 130, b)) + 'px'; };
+    if (GM_getValue('chatQuickY', 0)) chqPos(GM_getValue('chatQuickY', 0) * innerHeight);
+    let chqDrag = null;
+    chqTab.addEventListener('pointerdown', e => { chqDrag = { y: e.clientY, b: innerHeight - chq.getBoundingClientRect().bottom, m: false }; try { chqTab.setPointerCapture(e.pointerId); } catch { /* なし */ } });
+    chqTab.addEventListener('pointermove', e => { if (!chqDrag) return; const dy = chqDrag.y - e.clientY; if (Math.abs(dy) > 8) chqDrag.m = true; if (chqDrag.m) chqPos(chqDrag.b + dy); });
+    chqTab.addEventListener('pointerup', () => { if (chqDrag && chqDrag.m) GM_setValue('chatQuickY', (innerHeight - chq.getBoundingClientRect().bottom) / innerHeight); setTimeout(() => { chqDrag = null; }, 0); });
+    chqTab.addEventListener('pointercancel', () => { chqDrag = null; });
+    chqTab.addEventListener('click', () => { if (chqDrag && chqDrag.m) return; if (isKakao()) GM_setValue('kachatOn', true); chqOpen(true); });
+    root.querySelector('.chq-x').addEventListener('click', () => chqOpen(false));
+    root.querySelector('.chq-copy').addEventListener('click', () => { Promise.resolve(chatSend(true)).catch(e => ui.toast('コピーできませんでした：' + (e && e.message || e), 5000)); });
+    chqIn.addEventListener('paste', e => { const t = e.clipboardData && e.clipboardData.getData('text/plain'); if (t) { e.preventDefault(); chqTake(t); } });
+    let chqTimer = 0; // キーボードの貼り付け候補などは paste にならないので、入った文を見る
+    chqIn.addEventListener('input', () => { clearTimeout(chqTimer); chqTimer = setTimeout(() => { if (chqIn.value.trim()) chqTake(chqIn.value); }, 500); });
+    // 上のタップやキー入力を、下のページ（ダブルタップで編集・ページ送りなど）に渡さない
+    for (const t of ['touchstart', 'touchend', 'click', 'dblclick', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'keydown', 'keyup', 'paste', 'input']) chq.addEventListener(t, e => e.stopPropagation(), { passive: true });
+    setInterval(chqSync, 700);
     const fab = $('.fab.main'), dock = $('.dock'), panel = $('.panel'), text = $('.text'), form = $('.cfg'), st = $('.st');
     const f = n => form.querySelector(`[name=${n}]`);
 
@@ -5649,6 +5703,10 @@ ${body}</main></body></html>`;
         ta.className = 'chatin'; ta.placeholder = trUI('[[1]] … で始まる訳と、最後の【作品メモ】まで全部');
         const b2 = mk('button', 'display:block;width:100%;margin:8px 0 0;padding:12px 14px;font:600 15px/1.5 system-ui,sans-serif', '取り込む（訳を表示して、作品メモも更新）');
         b2.dataset.a = 'chatTake';
+        const qk = mk('label', 'display:flex;gap:10px;align-items:center;margin:16px 0 8px;min-height:44px', '');
+        const qc = d.createElement('input'); qc.type = 'checkbox'; qc.checked = !!GM_getValue('chatQuick', false); qc.style.cssText = 'width:20px;height:20px;flex:none';
+        qc.onchange = () => { GM_setValue('chatQuick', qc.checked); chqSync(); };
+        qk.append(qc, trUI('読む画面にショートカットを出す（コピーと取り込みがすぐできる）'));
         const p4 = mk('p', 'font-size:13px;opacity:.75', '同じチャットで5〜10話くらい続けたら、新しいチャットにすると軽くなる（メモは毎回入るので、流れは途切れない）。');
         if (isKakao()) {
           GM_setValue('kachatOn', true); // これ以降、カカオの話はスクロールするだけで原文を記録する
@@ -5658,10 +5716,10 @@ ${body}</main></body></html>`;
           b1.textContent = trUI('② 送る文を作ってClaudeへ'); b1.className = k.n ? 'primary' : '';
           p3.textContent = trUI('③ 同じ話を開いたまま、Claudeの返事を全部コピーして、ここに貼る');
           b2.textContent = trUI('取り込む（スクロールすると訳が出る・作品メモも更新）');
-          text.replaceChildren(p1, q, q2, b1, p2, p3, ta, b2, p4);
+          text.replaceChildren(p1, q, q2, b1, p2, p3, ta, b2, qk, p4);
           return;
         }
-        text.replaceChildren(p1, b1, p2, p3, ta, b2, p4);
+        text.replaceChildren(p1, b1, p2, p3, ta, b2, qk, p4);
       },
       settings,
       render: s => {
