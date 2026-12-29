@@ -17566,9 +17566,26 @@ function kziaToKoTr(src, items){
   if(added){
     // 開いている本は、目次・本棚に戻ったときやアプリから離れたときに保存される。開いていない本は今保存する
     if(!src.cur){ n.updatedAt = new Date().toISOString(); libDbPut(n).catch(e => console.warn('kz inapp save', e)); }
-    else{ try{ state.novel.updatedAt = new Date().toISOString(); }catch(_){} }
+    else{ try{ state.novel.updatedAt = new Date().toISOString(); }catch(_){} if(state.currentEpisodeId === src.ep.id) kziaRedrawSoon(); }
   }
   return { added, kept };
+}
+// 開いている話に訳を入れたら、原文の下も描き直す。訳を表示中は、「原」で原文に戻ったときに描き直す（表示中の訳は消さない）
+let _kziaObs = null, _kziaObsTimer = 0;
+function kziaRedrawSoon(){
+  if(_kziaObs || typeof koRerender !== 'function') return;
+  const vp = $.viewport, eid = state.currentEpisodeId;
+  const stop = () => { clearTimeout(_kziaObsTimer); if(_kziaObs){ _kziaObs.disconnect(); _kziaObs = null; } };
+  const run = () => {
+    if(state.currentEpisodeId !== eid){ stop(); return; }   // 別の話に移った：新しく描いた画面には、もう入っている
+    if(vp.querySelector('[data-kztl-tr]')) return;
+    const a = document.activeElement;
+    if(a && a.tagName === 'TEXTAREA' && vp.contains(a)){ clearTimeout(_kziaObsTimer); _kziaObsTimer = setTimeout(run, 1000); return; }   // 訳を書いている最中は待つ
+    stop(); koRerender();
+  };
+  _kziaObs = new MutationObserver(() => { clearTimeout(_kziaObsTimer); _kziaObsTimer = setTimeout(run, 80); });
+  _kziaObs.observe(vp, { attributes: true, attributeFilter: ['data-kztl-tr'], childList: true, subtree: true });
+  run();
 }
 // 自分で訳を書きなおしたら、その段落は「自分で書いた訳」にする
 if(typeof koTrSet === 'function'){

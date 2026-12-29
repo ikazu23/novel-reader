@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.8.3
+// @version      10.8.4
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -4519,6 +4519,7 @@ ${body}</main></body></html>`;
     saveTail(tr.filter(t => t != null).join('\n'));
     const memoMsg = chatMemoSave(memo, src);
     markBad(els, tr, srcs);
+    try { snapshotEp(); } catch { /* 知らせられなくても、訳は表示されている */ } // すぐイカ墨ノベルに知らせる（原文の下の訳・訳だけの本）
     const miss = els.length - n, bad = tr.filter((t, i) => t != null && needsFix(t, srcs[i])).length;
     ui.toast(`チャットの訳を入れました（${n}/${els.length}段落${miss ? `・${miss}段落は返事になく原文のまま` : ''}${bad ? `・${bad}段落は崩れていそう` : ''}${memoMsg}）`, 7000);
     return true;
