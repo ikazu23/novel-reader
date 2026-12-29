@@ -10389,7 +10389,7 @@ function buildReadDisplayHtml(para){
   if(koTrMode() === 'only' && state.novel && koEnabled()){
     const plain = koParaPlain(para);
     if(KO_HANGUL.test(plain)){
-      const tr = (state.novel.koTr || {})[koHash(plain)];
+      const tr = koTrCur(koHash(plain));
       // 元の本文を data-orig に持たせておく（万一この表示が保存されても元に戻せるように）
       const orig = ' data-orig="' + escapeHtml(para.html || escapeHtml(para.text || '')) + '"';
       if(tr) return '<span class="ko-tr-only"' + orig + '>' + escapeHtml(tr).replace(/\n/g, '<br>') + '</span>';
@@ -12272,6 +12272,46 @@ function koPickDict(i){
 
 
 /* ══════ 自分の訳（段落の下に書く） ══════ */
+/* ── 訳は話ごとに覚える ── */
+// 訳の鍵は「話のしるし@段落のしるし」。前の版の鍵（段落のしるしだけ＝本の中で共通）は消さずに読むだけにする：
+// ・自分で書いた訳は、今まで通り同じ文の全部に出す ・自動で入れた訳は、その話の訳がある程度そろっているときだけ出す（短い同じ文だけが訳になるのを防ぐ）
+// 消した訳は '' にしておく（前の版の鍵の訳がまた出てこないように）
+let _koEpForce = null;   // 読書画面以外で、ほかの話を組み立てるとき
+function koEpTag(eid){ let h = 5381; const s = String(eid || ''); for(let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); }
+function koTrKey(eid, h){ return koEpTag(eid) + '@' + h; }
+function koEpById(n, eid){ return (n && n.episodes || []).find(e => e.id === eid) || null; }
+function koCurEp(){ return _koEpForce || koEpById(state.novel, state.currentEpisodeId); }
+let _koOldOk = { n: null, tr: null, ep: null, at: 0, ok: false };
+function koTrOldOk(n, ep){
+  const c = _koOldOk, now = Date.now();
+  if(c.n === n && c.tr === n.koTr && c.ep === ep && now - c.at < 1500) return c.ok;
+  let all = 0, done = 0, lAll = 0, lDone = 0;
+  const pages = (state.novel === n && state.currentEpisodeId === ep.id && state.pages) || ep.pages || [];
+  pages.forEach(pg => (pg.paras || []).forEach(pa => {
+    if(pa.type && pa.type !== 'text') return;
+    const plain = koParaPlain(pa);
+    if(!KO_HANGUL.test(plain)) return;
+    const t = n.koTr[koHash(plain)] ? 1 : 0;
+    all++; done += t;
+    if(plain.length >= 20){ lAll++; lDone += t; }
+  }));
+  const ok = lAll >= 3 ? lDone >= lAll * 0.15 : done >= all * 0.5;
+  _koOldOk = { n, tr: n.koTr, ep, at: now, ok };
+  return ok;
+}
+function koTrOf(n, ep, h){
+  const m = n && n.koTr;
+  if(!m || typeof m !== 'object') return '';
+  if(!ep) return m[h] || '';
+  const own = m[koTrKey(ep.id, h)];
+  if(own != null) return own;
+  const old = m[h];
+  if(!old) return '';
+  return !(n.koTrAuto && n.koTrAuto[h]) || koTrOldOk(n, ep) ? old : '';
+}
+function koTrCur(h){ return koTrOf(state.novel, koCurEp(), h); }
+// 自動で入れた訳か（自分で書いた訳は、取り込みで上書きしない）
+function koTrIsAuto(n, ep, h){ const a = n.koTrAuto || {}, k = koTrKey(ep.id, h); return n.koTr && n.koTr[k] != null ? !!a[k] || !n.koTr[k] : !!a[h]; }
 function koTrs(){
   if(!state.novel) return {};
   if(!state.novel.koTr || typeof state.novel.koTr !== 'object') state.novel.koTr = {};
@@ -12282,10 +12322,14 @@ function koTrSaveSoon(){
   clearTimeout(_koTrTimer);
   _koTrTimer = setTimeout(koPersistNovel, 600);
 }
-function koTrSet(h, text){
+function koTrSet(h, text, eid){
   text = (text || '').replace(/\s+$/, '');
-  const had = !!koTrs()[h];
-  if(text) koTrs()[h] = text; else delete koTrs()[h];
+  const ep = eid ? koEpById(state.novel, eid) : koCurEp();
+  if(!ep) return;   // もう別の本を開いている（入力した分は、入力のたびに覚えてある）
+  const now = koTrOf(state.novel, ep, h), had = !!now;
+  if(now === text) return;   // 欄を触っただけ
+  koTrs()[koTrKey(ep.id, h)] = text;
+  if(state.novel.koTrAuto) delete state.novel.koTrAuto[koTrKey(ep.id, h)];   // 書きなおしたら「自分で書いた訳」にする
   if(text && !had) koStat('t');
 }
 function koAutoGrow(ta){ ta.style.height = 'auto'; ta.style.height = (ta.scrollHeight + 2) + 'px'; }
@@ -12295,14 +12339,14 @@ function koDecoratePage(pageEl, pi){
   if(state.editMode || !pageEl || !state.novel || !koEnabled()) return;
   const mode = koTrMode();
   if(mode === 'off' || mode === 'only') return;
-  const trs = state.novel.koTr || {};
+  const ep = koCurEp(), eid = ep ? ep.id : '';
   pageEl.querySelectorAll('p[data-qi][data-type="text"]').forEach(p => {
     const para = state.pages[pi] && state.pages[pi].paras[parseInt(p.dataset.qi, 10)];
     if(!para) return;
     const plain = koParaPlain(para);
     if(!KO_HANGUL.test(plain)) return;
     const h = koHash(plain);
-    const tr = trs[h] || '';
+    const tr = koTrOf(state.novel, ep, h);
     if(mode === 'show' && !tr) return;
     const box = document.createElement('div');
     box.className = 'ko-tr' + (mode === 'write' ? ' write' : '');
@@ -12318,8 +12362,8 @@ function koDecoratePage(pageEl, pi){
       ta.rows = 1;
       ta.placeholder = '訳を書く…';
       ta.value = tr;
-      ta.addEventListener('input', () => { koAutoGrow(ta); koTrSet(h, ta.value); koTrSaveSoon(); });
-      ta.addEventListener('blur', () => { koTrSet(h, ta.value); koPersistNovel(); });
+      ta.addEventListener('input', () => { koAutoGrow(ta); koTrSet(h, ta.value, eid); koTrSaveSoon(); });
+      ta.addEventListener('blur', () => { koTrSet(h, ta.value, eid); koPersistNovel(); });
       ta.addEventListener('keydown', e => e.stopPropagation());
       box.appendChild(ta);
       requestAnimationFrame(() => koAutoGrow(ta));
@@ -12337,11 +12381,11 @@ function koOpenTrSheet(h, plain){
     <div class="ko-label" style="margin-top:0">原文</div>
     <div class="ko-sentence">${escapeHtml(plain)}</div>
     <div class="ko-label">自分の訳</div>
-    <textarea id="ko-tr-edit" class="ko-input" rows="4">${escapeHtml(koTrs()[h] || '')}</textarea>
+    <textarea id="ko-tr-edit" class="ko-input" rows="4">${escapeHtml(koTrCur(h))}</textarea>
     <div class="ko-actions">
-      <button class="ko-del" onclick="koTrSet('${h}','');koPersistNovel();koCloseSheet();koRerender();">削除</button>
+      <button class="ko-del" onclick="koTrSet('${h}','','${state.currentEpisodeId}');koPersistNovel();koCloseSheet();koRerender();">削除</button>
       <button class="ko-cancel" onclick="koCloseSheet()">閉じる</button>
-      <button class="ko-save" onclick="koTrSet('${h}',document.getElementById('ko-tr-edit').value);koPersistNovel();koCloseSheet();koRerender();">保存</button>
+      <button class="ko-save" onclick="koTrSet('${h}',document.getElementById('ko-tr-edit').value,'${state.currentEpisodeId}');koPersistNovel();koCloseSheet();koRerender();">保存</button>
     </div>
     <div class="ko-actions" style="margin-top:6px">
       <button class="ko-cancel" id="ko-tr-chk" onclick="koTrCheck()">🦑 訳をチェック（AI）</button>
@@ -12354,13 +12398,12 @@ function koOpenTrSheet(h, plain){
 // この話で訳を書いた段落の数
 function koTrProgress(){
   if(!state.pages || !state.novel) return null;
-  const trs = state.novel.koTr || {};
   let all = 0, done = 0;
   state.pages.forEach(pg => (pg.paras || []).forEach(para => {
     if(para.type !== 'text') return;
     const plain = koParaPlain(para);
     if(!KO_HANGUL.test(plain)) return;
-    all++; if(trs[koHash(plain)]) done++;
+    all++; if(koTrCur(koHash(plain))) done++;
   }));
   return all ? { all, done } : null;
 }
@@ -12368,14 +12411,13 @@ function koTrProgress(){
 function koExportTr(){
   const ep = state.novel && state.novel.episodes.find(e => e.id === state.currentEpisodeId);
   if(!ep) return;
-  const trs = state.novel.koTr || {};
   const lines = [];
   state.pages.forEach(pg => (pg.paras || []).forEach(para => {
     if(para.type !== 'text') return;
     const plain = koParaPlain(para);
     if(!plain.trim()) return;
     lines.push(plain);
-    const t = trs[koHash(plain)];
+    const t = koTrCur(koHash(plain));
     if(t) lines.push('→ ' + t);
     lines.push('');
   }));
@@ -12526,8 +12568,8 @@ function openKoStats(){
   }
   const w = koLoad();
   const total = Object.keys(w).length, learned = Object.values(w).filter(koIsLearned).length;
-  let trs = 0; (state.library || []).forEach(n => { trs += Object.keys(n.koTr || {}).length; });
-  if(state.novel && state.novel.koTr){ const idx = (state.library || []).findIndex(n => n.id === state.currentNovelId); if(idx < 0) trs += Object.keys(state.novel.koTr).length; }
+  let trs = 0; (state.library || []).forEach(n => { trs += Object.values(n.koTr || {}).filter(Boolean).length; });
+  if(state.novel && state.novel.koTr){ const idx = (state.library || []).findIndex(n => n.id === state.currentNovelId); if(idx < 0) trs += Object.values(state.novel.koTr).filter(Boolean).length; }
   // 続けた日数（今日か昨日から、さかのぼって何か記録がある日）
   let streak = 0;
   for(let i = 0; i < 400; i++){
@@ -12720,7 +12762,6 @@ function koToggleTrOnly(){
 function koExportTrOnly(){
   const ep = state.novel && state.novel.episodes.find(e => e.id === state.currentEpisodeId);
   if(!ep) return;
-  const trs = state.novel.koTr || {};
   const out = [];
   let missing = 0;
   state.pages.forEach(pg => (pg.paras || []).forEach(para => {
@@ -12728,7 +12769,7 @@ function koExportTrOnly(){
     const plain = koParaPlain(para);
     if(!plain.trim()){ out.push(''); return; }
     if(!KO_HANGUL.test(plain)){ out.push(plain); return; }
-    const t = trs[koHash(plain)];
+    const t = koTrCur(koHash(plain));
     if(t) out.push(t); else { out.push(plain); missing++; }
   }));
   const blob = new Blob([out.join('\n')], { type: 'text/plain' });
@@ -12744,13 +12785,12 @@ function koExportTrOnly(){
 function koTrCheckText(){
   const ep = state.novel && state.novel.episodes.find(e => e.id === state.currentEpisodeId);
   if(!ep) return null;
-  const trs = state.novel.koTr || {};
   const items = [];
   state.pages.forEach(pg => (pg.paras || []).forEach(para => {
     if(para.type !== 'text') return;
     const plain = koParaPlain(para).trim();
     if(!plain || !KO_HANGUL.test(plain)) return;
-    const t = trs[koHash(plain)];
+    const t = koTrCur(koHash(plain));
     if(t && t.trim()) items.push([plain, t.trim()]);
   }));
   if(!items.length) return null;
@@ -14656,13 +14696,12 @@ function koListenStart(){
   if(!('speechSynthesis' in window)){ showToast('この端末では読み上げが使えません'); return; }
   if(!state.pages){ return; }
   const items = [];
-  const trs = koTrs();
   for(let pi = state.curPage || 0; pi < state.pages.length; pi++){
     (state.pages[pi].paras || []).forEach(pa => {
       if(pa.type !== 'text') return;
       const t = koParaPlain(pa).trim();
       if(!/[가-힣]/.test(t)) return;
-      items.push({ ko: t, ja: (trs[koHash(t)] || '').trim(), pi });
+      items.push({ ko: t, ja: koTrCur(koHash(t)).trim(), pi });
     });
   }
   if(!items.length){ showToast('このページから先に韓国語の段落がないよ'); return; }
@@ -14768,7 +14807,7 @@ async function koUsesSearch(k, want){
           const sen = koUseSentence(plain, hit[1]);
           if(seen.has(sen)) continue;
           seen.add(sen);
-          const tr = (n.koTr || {})[koHash(plain)] || '';
+          const tr = koTrOf(n, ep, koHash(plain));
           found.push({ s: sen, tr: tr.trim(), nid: n.id, eid: ep.id, pi, qi, forms, where: `${n.title || '無題'}・${ep.title || ('第' + ep.number + '話')}` });
           if(found.length >= maxCand){ done = true; break outer; }
         }
@@ -17555,15 +17594,15 @@ function kziaToKoTr(src, items){
   const n = src.n;
   if(!n.koTr || typeof n.koTr !== 'object') n.koTr = {};
   if(!n.koTrAuto || typeof n.koTrAuto !== 'object') n.koTrAuto = {};
-  let added = 0, kept = 0;
+  let added = 0, kept = 0, fixed = 0;   // fixed：前の版の鍵にあった同じ訳を、この話の訳として覚え直した
   items.forEach(it => {
-    const h = koHash(it.plain);
-    const old = n.koTr[h];
-    if(old && !n.koTrAuto[h]){ kept++; return; }   // 自分で書いた訳は上書きしない
-    if(old === it.text) return;
-    n.koTr[h] = it.text; n.koTrAuto[h] = 1; added++;
+    const h = koHash(it.plain), k = koTrKey(src.ep.id, h);   // 話ごとに覚える
+    const old = koTrOf(n, src.ep, h);
+    if(old && !koTrIsAuto(n, src.ep, h)){ kept++; return; }   // 自分で書いた訳は上書きしない
+    if(n.koTr[k] === it.text) return;
+    n.koTr[k] = it.text; n.koTrAuto[k] = 1; if(old !== it.text) added++; else fixed++;
   });
-  if(added){
+  if(added || fixed){
     // 開いている本は、目次・本棚に戻ったときやアプリから離れたときに保存される。開いていない本は今保存する
     if(!src.cur){ n.updatedAt = new Date().toISOString(); libDbPut(n).catch(e => console.warn('kz inapp save', e)); }
     else{ try{ state.novel.updatedAt = new Date().toISOString(); }catch(_){} if(state.currentEpisodeId === src.ep.id) kziaRedrawSoon(); }
@@ -17586,14 +17625,6 @@ function kziaRedrawSoon(){
   _kziaObs = new MutationObserver(() => { clearTimeout(_kziaObsTimer); _kziaObsTimer = setTimeout(run, 80); });
   _kziaObs.observe(vp, { attributes: true, attributeFilter: ['data-kztl-tr'], childList: true, subtree: true });
   run();
-}
-// 自分で訳を書きなおしたら、その段落は「自分で書いた訳」にする
-if(typeof koTrSet === 'function'){
-  const _kziaOrigTrSet = koTrSet;
-  koTrSet = function(h){
-    try{ if(state.novel && state.novel.koTrAuto) delete state.novel.koTrAuto[h]; }catch(_){}
-    return _kziaOrigTrSet.apply(this, arguments);
-  };
 }
 if(typeof koPersistNovel === 'function'){
   const _kziaOrigPersist = koPersistNovel;
@@ -17733,8 +17764,8 @@ function kztpIndex(){
         if(!k) return;
         const h = koHash(plain);
         const list = idx.get(k);
-        const item = { n, eid: e.id, h, br: /<br/i.test(para.html || '') ? para.html : '' };
-        if(list){ if(!list.some(x => x.n === n && x.h === h)) list.push(item); } else idx.set(k, [item]);
+        const item = { n, ep: e, eid: e.id, h, br: /<br/i.test(para.html || '') ? para.html : '' };
+        if(list){ if(!list.some(x => x.n === n && x.eid === e.id && x.h === h)) list.push(item); } else idx.set(k, [item]);
       }));
     });
   });
@@ -17769,27 +17800,48 @@ function kztpRun(){
     if(!idx.size) return;
     let added = 0, kept = 0;
     const eps = new Set();
+    // 訳は話ごとに覚える。その話にしかない文が来た話を「訳した話」とみなし、ほかの話にもある文は、訳した話にだけ入れる
+    const live = new Map();   // 本|話 → { n, ep }
+    const put = (x, t, shared) => {
+      const n = x.n, k = koTrKey(x.eid, x.h);
+      if(!n.koTr || typeof n.koTr !== 'object') n.koTr = {};
+      if(!n.koTrAuto || typeof n.koTrAuto !== 'object') n.koTrAuto = {};
+      const old = koTrOf(n, x.ep, x.h);
+      if(old && !koTrIsAuto(n, x.ep, x.h)){ kept++; return; }   // 自分で書いた訳は上書きしない
+      if(shared && n.koTr[k]) return;   // どの話の訳か分からないので、もう入っている訳は変えない
+      if(n.koTr[k] === t) return;
+      n.koTr[k] = t; n.koTrAuto[k] = 1; _kztpDirty.add(n.id);
+      if(old !== t){ added++; eps.add(n.id + '|' + x.eid); }
+    };
+    const rest = [];
     pairs.forEach(p => {
       if(!Array.isArray(p) || p.length < 2) return;
       const list = idx.get(kztpNorm(p[0]));
       const t0 = String(p[1] || '').trim();
       if(!list || !t0) return;
       list.forEach(x => {
-        const t = kztpBreaks(x.br, t0);
-        const n = x.n;
-        if(!n.koTr || typeof n.koTr !== 'object') n.koTr = {};
-        if(!n.koTrAuto || typeof n.koTrAuto !== 'object') n.koTrAuto = {};
-        const old = n.koTr[x.h];
-        if(old && !n.koTrAuto[x.h]){ kept++; return; }   // 自分で書いた訳は上書きしない
-        if(old === t) return;
-        n.koTr[x.h] = t; n.koTrAuto[x.h] = 1;
-        added++; eps.add(n.id + '|' + x.eid); _kztpDirty.add(n.id);
+        if(list.filter(y => y.n === x.n).length > 1){ rest.push([x, t0]); return; }
+        live.set(x.n.id + '|' + x.eid, x);
+        put(x, kztpBreaks(x.br, t0), false);
       });
     });
-    if(added){
-      showToast(`原文の下に訳を入れたよ（${eps.size}話・${added}段落${kept ? `。自分で書いた${kept}段落はそのまま` : ''}）`);
-      if(!state.currentEpisodeId) kztpFlush();   // 読んでいないときはすぐ保存
-    }
+    const last = new Map();   // 同じ文の訳が何度も来たら、あとのもの
+    rest.forEach(([x, t0]) => { if(live.has(x.n.id + '|' + x.eid)) last.set(x.n.id + '|' + x.eid + '|' + x.h, [x, t0]); });
+    last.forEach(([x, t0]) => put(x, kztpBreaks(x.br, t0), true));
+    // 前に渡し済みの文（「네.」など）はもう送られてこないので、訳した話の空いている所には、この本にある同じ文の訳を入れる
+    const known = new Map();
+    live.forEach(({ n, ep }) => {
+      let m = known.get(n);
+      if(!m){ m = new Map(); for(const k in n.koTr) if(n.koTr[k] && n.koTrAuto[k]) m.set(k.slice(k.indexOf('@') + 1), n.koTr[k]); known.set(n, m); }
+      const pages = (state.novel === n && state.currentEpisodeId === ep.id && state.pages) || ep.pages || [];
+      pages.forEach(pg => (pg.paras || []).forEach(para => {
+        if(para.type && para.type !== 'text') return;
+        const h = koHash(koParaPlain(para)), k = koTrKey(ep.id, h);
+        if(n.koTr[k] == null && !koTrOf(n, ep, h) && m.has(h)){ n.koTr[k] = m.get(h); n.koTrAuto[k] = 1; added++; eps.add(n.id + '|' + ep.id); _kztpDirty.add(n.id); }
+      }));
+    });
+    if(added) showToast(`原文の下に訳を入れたよ（${eps.size}話・${added}段落${kept ? `。自分で書いた${kept}段落はそのまま` : ''}）`);
+    if(_kztpDirty.size && !state.currentEpisodeId) kztpFlush();   // 読んでいないときはすぐ保存
   }catch(err){ console.warn('kz trpairs run', err); }
 }
 async function kztpFlush(){
@@ -17818,7 +17870,7 @@ async function kztpFlush(){
 document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'hidden' && _kztpDirty.size) kztpFlush(); });
 window.addEventListener('pagehide', () => { if(_kztpDirty.size) kztpFlush(); });
 // ── 自動で入れた訳を消す（この本） ──
-function kztpAutoCount(n){ return n && n.koTrAuto ? Object.keys(n.koTrAuto).length : 0; }
+function kztpAutoCount(n){ if(!n || !n.koTrAuto) return 0; const ks = Object.keys(n.koTrAuto), own = new Set(ks.filter(k => k.includes('@')).map(k => k.slice(k.indexOf('@') + 1))); return ks.filter(k => k.includes('@') || !own.has(k)).length; }
 function kztpClearAuto(){
   const n = state.novel; if(!n) return;
   const c = kztpAutoCount(n); if(!c) return;
@@ -17864,7 +17916,8 @@ function kzmuHtml(ep){
   let pages;
   try{ pages = JSON.parse(JSON.stringify(ep.pages || [])); }catch(_){ return ''; }
   const box = document.createElement('div');
-  pages.forEach((pg, pi) => { try{ box.appendChild(createPageElBase(pi, pg)); }catch(err){ console.warn('kz multi page', err); } });
+  _koEpForce = ep;   // 訳は、その話のものを出す
+  try{ pages.forEach((pg, pi) => { try{ box.appendChild(createPageElBase(pi, pg)); }catch(err){ console.warn('kz multi page', err); } }); }finally{ _koEpForce = null; }
   box.querySelectorAll('[id]').forEach(x => x.removeAttribute('id'));   // 読書画面の目印と重ならないように
   box.querySelectorAll('[contenteditable]').forEach(x => x.removeAttribute('contenteditable'));
   box.querySelectorAll('.page-hint,.pnl,button').forEach(x => x.remove());
