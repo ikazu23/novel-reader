@@ -16273,6 +16273,12 @@ function gdMergeNovel(l, r, keepEpId){
   if(Object.keys(del).length) m.delEps = del; else delete m.delEps;
   // 韓国語メモの訳・メモは、両方を合わせる（同じ段落は新しいほうの本のもの）
   ['koTr', 'koNotes', 'koSense', 'kzDel', 'koTrAuto'].forEach(f => { if(l[f] || r[f]) m[f] = Object.assign({}, other[f] || {}, base[f] || {}); });
+  // 手で書いた訳は、別の端末の自動の訳や「自動」の印で上書きしない
+  if(m.koTr && m.koTrAuto) for(const k in m.koTrAuto){
+    const hand = n => !!(n.koTr && n.koTr[k]) && !(n.koTrAuto && n.koTrAuto[k]);
+    if(hand(base)) delete m.koTrAuto[k];
+    else if(hand(other)){ m.koTr[k] = other.koTr[k]; delete m.koTrAuto[k]; }
+  }
   // マーカーは1つずつ、新しく変えたほう（消した印も含む）を使う
   if(l.kzMarks || r.kzMarks){
     const a = l.kzMarks || {}, b = r.kzMarks || {}, mk = {};
