@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.8.8
+// @version      10.9.0
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -4654,9 +4654,115 @@ ${body}</main></body></html>`;
     return okN > 0;
   }
 
+  // ---------- チャット用：2話分を1つの文でコピー → 返事を貼ると、番号でどの話か見分けて入れる（イカ墨ノベルだけ） ----------
+  // 段落の番号を話ごとに 1000 番台・2000 番台…と分ける（目印の行をClaudeが書き忘れても、番号だけでどの話か分かる）
+  const PACK_N = 2, PACK_MAX = 26000, SLOT_KEY = 'chatSlots', SLOT_KEEP = 24;
+  const slotsGet = () => { const s = GM_getValue(SLOT_KEY, null); return s && s.m ? s : { seq: 0, m: {} }; };
+  const slotsPut = s => { const ks = Object.keys(s.m).sort((a, b) => s.m[b].seq - s.m[a].seq); ks.slice(SLOT_KEEP).forEach(k => delete s.m[k]); GM_setValue(SLOT_KEY, s); };
+  // again：直前にコピーした話をもう一度
+  async function packCopy(again) {
+    const nid = mark().kztlWork, eid = mark().kztlEp;
+    if (!onNovel() || !nid || !eid) return ui.toast('イカ墨ノベルで話を開いてから押してください');
+    if (multiBusy) return;
+    multiBusy = true;
+    try {
+      const st = slotsGet();
+      const mine = Object.values(st.m).filter(x => x.nid === nid);
+      const wait = new Set(mine.filter(x => !x.done && Date.now() - x.at < 12 * 3600e3).map(x => x.eid)); // コピーして、まだ訳を貼っていない話
+      const { list } = await askNovel({ mode: 'list', nid, eid });
+      const eps = []; let size = 0, skip = 0, waited = 0, full = false;
+      for (const it of (list || []).slice(0, 60)) {
+        if (eps.length >= PACK_N || full) break;
+        if (again ? !again.includes(it.eid) : wait.has(it.eid)) { if (!again) waited++; continue; }
+        ui.toast('まとめています…', 8000);
+        const r = await withEp(nid, it.eid, ({ srcs, title, book, full: ownFull }) => {
+          if (!srcs.length) return null;
+          const pm = getParaMap();
+          if (!again && (ownFull || srcs.filter(x => pm[x] != null).length >= srcs.length * 0.9)) return { done: true };
+          return { eid: it.eid, title, book, srcs, lang: curLang() };
+        });
+        if (!r) continue;
+        if (r.done) { skip++; continue; }
+        const len = r.srcs.reduce((a, x) => a + x.length + 10, 0);
+        if (r.srcs.length > 999) { if (eps.length) { full = true; break; } return ui.toast('この話は段落が多すぎます。「この話をコピー」を使ってください', 6000); }
+        if (eps.length && (size + len > PACK_MAX || r.lang !== eps[0].lang)) { full = true; break; } // 長い話は1話だけにする
+        eps.push(r); size += len;
+      }
+      const lastG = mine.filter(x => !x.done).reduce((a, x) => Math.max(a, x.grp || 0), 0);
+      const lastIds = mine.filter(x => !x.done && x.grp === lastG).map(x => x.eid);
+      const redo = () => { const s = slotsGet(); eps.forEach(e => { delete s.m[e.slot]; }); slotsPut(s); packCopy(lastIds); };
+      if (!eps.length && waited && lastIds.length) return ui.toastAct('この先の話は、コピー済み（訳を貼るのを待っている話）か、もう訳してあります', '前と同じ話をもう一度コピー', redo, 9000);
+      if (!eps.length) return ui.toast(skip ? 'この先の話は、もう訳してあります' : '訳す原文が見つかりません', 6000);
+      // 番号の台を決める（1〜89を順に使い回す）
+      const grp = st.seq + 1;
+      eps.forEach(e => { st.last = (st.last || 0) % 89 + 1; e.slot = st.last; st.seq++; st.m[e.slot] = { nid, eid: e.eid, title: e.title, n: e.srcs.length, seq: st.seq, grp, at: Date.now() }; });
+      const num = (e, i) => `[[${e.slot * 1000 + i + 1}]]`;
+      const many = eps.length > 1;
+      const body = eps.map((e, k) => (many ? `＝＝ ${k + 1}話目：${e.title} ＝＝\n\n` : '') + e.srcs.map((t, i) => `${num(e, i)} ${t}`).join('\n\n')).join('\n\n');
+      let text = '';
+      langForce = eps[0].lang; markOverride = { kztlWork: nid, kztlTitle: eps[0].book, kztlEp: eps[0].eid, kztlEpTitle: eps.map(e => e.title).join(' ／ ') };
+      try {
+        const c = cfg(), u = buildUser(c, '', '', '', body);
+        const rule = `【まとめて訳すときの決まり（重要）】\n`
+          + `- 番号は入力と同じものを付ける。${many ? `${eps.map((e, k) => `${k + 1}話目は ${num(e, 0)}〜${num(e, e.srcs.length - 1)}`).join('、')}。` : `${num(eps[0], 0)}〜${num(eps[0], eps[0].srcs.length - 1)}。`}\n`
+          + (many ? `- 1つの返事の中で、1話目を最後まで訳したら、続けて2話目も最後まで訳す。途中で確認を取らない。後半も前半と同じ丁寧さで、要約・省略をしない。\n- 「[[語り手]] 名前」は話の始めごとに書く。「＝＝」の行は区切りの目印なので、訳文には書かない。\n- 作品メモは、全部の話を訳し終えたあと、最後に1回だけ書く。\n` : '')
+          + (wait.size && !again ? `- このチャットの少し前で前の話を訳していれば、その続きとして訳し、文体・呼称をそろえる。作品メモも、そこで最後に書いたものを元に更新する（下のメモより新しいので優先する）。\n` : '')
+          + (langForce === 'ko' ? `- カッコと記号は、原文と同じ所に、どの話でも同じ形で使う：“ ”も‘ ’も「」にする（“ ”のセリフの中にある‘ ’だけは『』）。原文の『 』は『 』、「 」は「 」、[ ]は[ ]、【 】は【 】のまま。前の訳文で‘ ’が『』になっていても、この決まりに合わせる。·······や...は……。セリフの終わりの「。」は、原文にあるときだけ付ける。（【追加の指示】に別の決まりがあれば、そちらを優先する）\n` : '');
+        text = `${sysNum()}\n\n${u.ctx}${u.msg}\n\n${rule}\n${chatMemoAsk(c, eps.map(e => e.srcs.map(stripTags).join('\n')).join('\n'))}`;
+      } finally { langForce = ''; markOverride = null; }
+      GM_setClipboard(text, 'text');
+      slotsPut(st);
+      const nm = e => e.title.slice(-14);
+      const msg = `${eps.length}話分をコピーしました（${eps.map(nm).join('・')}${full && !many ? '。長いので1話だけ' : ''}）`;
+      if (waited && !again && lastIds.length) ui.toastAct(`${msg}。訳を貼っていない${waited}話は飛ばしました`, '前と同じ話をもう一度コピー', redo, 9000);
+      else ui.toast(msg, 6000);
+      return true;
+    } catch (e) { ui.toast('まとめられませんでした：' + (e && e.message || e), 6000); } finally { multiBusy = false; }
+  }
+  // 返事の番号が、コピーしたときの番号の台に当たるか
+  function slotNums(raw) {
+    const s = slotsGet(), out = new Map();
+    for (const [n, t] of parseNum(raw)) { const k = Math.floor(n / 1000); if (k >= 1 && s.m[k] && n % 1000 >= 1 && n % 1000 <= s.m[k].n) { if (!out.has(k)) out.set(k, new Map()); out.get(k).set(n % 1000, t); } }
+    return out;
+  }
+  const slotHit = raw => /\[\[\d{4,5}\]\]/.test(raw.replace(/［/g, '[').replace(/］/g, ']').replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)));
+  async function slotTake(raw) {
+    if (!onNovel()) { ui.toast('2話コピーの訳は、イカ墨ノベルで貼ってください', 5000); return; }
+    // 作品メモは最後のものを使う。話の間の区切りの行は訳に入れない
+    let memo = '', t = String(raw).replace(/^```\w*\s*$/gm, '');
+    t = t.replace(/【\s*作品メモ\s*】([\s\S]*?)(?:【\s*\/\s*作品メモ\s*】|(?=\n\s*\[\[)|$)/g, (_, m) => { if (m.trim()) memo = m.trim(); return '\n'; });
+    t = t.replace(/^\s*＝＝.*$/gm, '').replace(/\n\s*(?:-{3,}|\*{3,}|#{1,4} [^\n]*)\s*(?=\n\s*\[\[|\s*$)/g, '\n');
+    const got = slotNums(t);
+    if (!got.size) return ui.toast('どの話の訳か分かりませんでした。もう一度「ここから2話コピー」からやり直してください', 6000);
+    const s = slotsGet(), ks = [...got.keys()].sort((a, b) => s.m[a].seq - s.m[b].seq);
+    let out = '';
+    ks.forEach((k, i) => {
+      const x = s.m[k];
+      const all = Object.assign({}, x.got || {}, Object.fromEntries(got.get(k))); // 途中で切れた続きは、前に貼った分と合わせる
+      x.miss = []; for (let n = 1; n <= x.n; n++) if (!all[n]) x.miss.push(n);
+      if (x.miss.length) { x.got = all; x.done = 0; } else { delete x.got; x.done = 1; }
+      out += `【イカ墨訳 q|${x.seq}|${encodeURIComponent(x.nid)}|${encodeURIComponent(x.eid)}】\n${Object.keys(all).map(Number).sort((a, b) => a - b).map(n => `[[${n}]] ${all[n]}`).join('\n\n')}\n\n${memo && i === ks.length - 1 ? `【作品メモ】\n${memo}\n【/作品メモ】\n` : ''}`;
+    });
+    const ok = await multiTake(out, multiMarks(out));
+    if (!ok) return;
+    slotsPut(s);
+    // 同じ返事に入るはずだった話で、抜けている段落
+    const group = new Set(ks); ks.forEach(k => { const x = s.m[k]; Object.keys(s.m).forEach(j => { const y = s.m[j]; if (!y.done && y.nid === x.nid && y.grp === x.grp) group.add(+j); }); });
+    const lack = [...group].sort((a, b) => s.m[a].seq - s.m[b].seq).filter(k => !s.m[k].done).map(k => ({ k, x: s.m[k], miss: got.has(k) ? s.m[k].miss : Array.from({ length: s.m[k].n }, (_, i) => i + 1) }));
+    if (lack.length) {
+      const ranges = (k, a) => { const r = []; for (const n of a) { const l = r[r.length - 1]; if (l && l[1] === n - 1) l[1] = n; else r.push([n, n]); } return r.map(([p, q]) => (p === q ? `[[${k * 1000 + p}]]` : `[[${k * 1000 + p}]]〜[[${k * 1000 + q}]]`)).join('、'); };
+      const ask = `【続きのお願い】\n訳が途中で抜けています。まだの段落だけを、上の原文から同じ決まり・同じ番号で訳してください。もう訳した段落は書かないでください。\nまだの段落：${lack.map(l => ranges(l.k, l.miss)).join('、')}\n最後に、更新した作品メモの全文を【作品メモ】〜【/作品メモ】で書いてください。`;
+      ui.toastAct(`${ks.length}話分の訳を入れました。抜けている所：${lack.map(l => `${l.x.title.slice(-12)}の${l.miss.length}段落`).join('、')}`, '抜けた所を頼む文をコピー', () => { GM_setClipboard(ask, 'text'); ui.toast('コピーしました。同じチャットに貼って送ってください', 5000); }, 15000);
+    } else if (!memo) ui.toast(`${ks.length}話分の訳を入れました（作品メモは返事になかったので前のまま）`, 6000);
+    else if ((GM_getValue('chatMB:ikasumi:' + s.m[ks[0]].nid, null) || {}).i > s.m[ks[ks.length - 1]].seq) ui.toast(`${ks.length}話分の訳を入れました（作品メモは、先の話の新しいものを残しました）`, 6000);
+    else ui.toast(`${ks.length}話分の訳を入れました（${ks.map(k => s.m[k].title.slice(-12)).join('・')}）・作品メモも更新`, 6000);
+    return true;
+  }
+
   async function chatTake(raw, keepMemo) {
     const ms = multiMarks(raw);
     if (ms.length) return multiTake(raw, ms);
+    if (slotHit(raw)) return slotTake(raw);
     if (isKakao()) return kaTake(raw);
     const { tr: trText, memo } = chatSplit(raw);
     if (inPlaceOn) restore();
@@ -4679,7 +4785,8 @@ ${body}</main></body></html>`;
     markBad(els, tr, srcs);
     try { snapshotEp(); } catch { /* 知らせられなくても、訳は表示されている */ } // すぐイカ墨ノベルに知らせる（原文の下の訳・訳だけの本）
     const miss = els.length - n, bad = tr.filter((t, i) => t != null && needsFix(t, srcs[i])).length;
-    ui.toast(`チャットの訳を入れました（${n}/${els.length}段落${miss ? `・${miss}段落は返事になく原文のまま` : ''}${bad ? `・${bad}段落は崩れていそう` : ''}${memoMsg}）`, 7000);
+    const two = keepMemo == null && /【\s*\/\s*作品メモ\s*】[\s\S]*\[\[1\]\]/.test(raw); // 1話ずつの返事が2つ続いている
+    ui.toast(`チャットの訳を入れました${two ? '。2話分の返事のようです。入れたのは1つ目だけなので、2つ目は、その話を開いて、その部分だけを貼ってください' : ''}（${n}/${els.length}段落${miss ? `・${miss}段落は返事になく原文のまま` : ''}${bad ? `・${bad}段落は崩れていそう` : ''}${memoMsg}）`, 7000);
     return true;
   }
 
@@ -5106,7 +5213,7 @@ ${body}</main></body></html>`;
       .chq button { min-height: 44px; font: 600 14px/1.2 system-ui, sans-serif; cursor: pointer; }
       .chq-tab { border: 0; border-radius: 0 14px 14px 0; padding: 0 12px 0 10px; color: #fff; background: rgba(47,127,128,.82); box-shadow: 0 2px 8px rgba(0,0,0,.2); touch-action: none; user-select: none; -webkit-user-select: none; }
       .chq-box { box-sizing: border-box; width: min(300px, calc(100vw - 24px)); margin-left: 8px; padding: 10px; border-radius: 14px; background: #fff; color: #1d2423; border: 1px solid #cfdada; box-shadow: 0 6px 24px rgba(0,0,0,.25); display: grid; gap: 8px; }
-      .chq-copy, .chq-multi { border: 0; border-radius: 10px; color: #fff; background: #2f7f80; }
+      .chq-copy, .chq-pack, .chq-multi { border: 0; border-radius: 10px; color: #fff; background: #2f7f80; }
       .chq-paste { border: 0; border-radius: 10px; color: #fff; background: #2f7f80; }
       .chq .chq-multi { color: #1f5c5d; background: #d9ecec; }
       .chq-in { box-sizing: border-box; width: 100%; min-height: 60px; padding: 10px; border: 1px dashed #2f7f80; border-radius: 10px; font: 16px/1.4 system-ui, sans-serif; color: #1d2423; background: #f4f9f9; resize: none; }
@@ -5383,9 +5490,10 @@ ${body}</main></body></html>`;
       <button class="chq-tab" aria-expanded="false" aria-label="チャットで訳すショートカット">チャット</button>
       <div class="chq-box" hidden>
         <button class="chq-copy">この話をコピー</button>
-        <button class="chq-multi" hidden>ここから10話まとめてコピー</button>
+        <button class="chq-pack" hidden>ここから2話コピー</button>
         <button class="chq-paste" hidden>訳を貼り付ける</button>
         <textarea class="chq-in" rows="2" placeholder="訳をここに貼る（自動で入る）" aria-label="訳をここに貼る"></textarea>
+        <button class="chq-multi" hidden>10話コピー（翻訳ページ用）</button>
         <button class="chq-x" aria-label="閉じる">閉じる</button>
       </div>
     </div>
@@ -5425,13 +5533,13 @@ ${body}</main></body></html>`;
         on = !OUT_X && window.top === window.self && !!GM_getValue('chatQuick', false) &&
           (location.host === 'ikazu23.github.io' ? (!!mark().kztlEp && !(v && v.classList.contains('edit-mode'))) || document.body.classList.contains('toc-mode') : /\/(viewer|view)(\/|$)/.test(location.pathname));
       } catch { /* 出さない */ }
-      if (on) { const ep = !onNovel() || !!mark().kztlEp; root.querySelector('.chq-copy').hidden = !ep; root.querySelector('.chq-multi').hidden = !ep || !onNovel(); }
+      if (on) { const ep = !onNovel() || !!mark().kztlEp; root.querySelector('.chq-copy').hidden = !ep; root.querySelector('.chq-pack').hidden = root.querySelector('.chq-multi').hidden = !ep || !onNovel(); }
       if (chq.hidden === on) { chq.hidden = !on; if (!on) chqOpen(false); }
     };
     let chqBusy = false;
     const chqTake = async raw => {
       if (chqBusy) return;
-      if (/【今回訳す部分】|【イカ墨まとめて翻訳】/.test(raw)) { chqIn.value = ''; ui.toast('コピーされているのは、訳す前の文です。訳した結果をコピーしてから押してください', 5000); return; }
+      if (/【今回訳す部分】|【イカ墨まとめて翻訳】|【続きのお願い】/.test(raw)) { chqIn.value = ''; ui.toast('コピーされているのは、訳す前の文です。訳した結果をコピーしてから押してください', 5000); return; }
       if (!/\[\[\d+\]\]/.test(raw)) { chqIn.value = ''; ui.toast('番号付きの訳（[[1]] など）ではないようです。結果を全部コピーして貼ってください', 5000); return; }
       chqBusy = true; chqIn.value = ''; chqIn.blur();
       try { if (await chatTake(raw)) chqOpen(false); } catch (e) { ui.toast('取り込めませんでした：' + (e && e.message || e), 5000); } finally { chqBusy = false; }
@@ -5446,6 +5554,7 @@ ${body}</main></body></html>`;
     chqTab.addEventListener('click', () => { if (chqDrag && chqDrag.m) return; if (isKakao()) GM_setValue('kachatOn', true); chqOpen(true); });
     root.querySelector('.chq-x').addEventListener('click', () => chqOpen(false));
     root.querySelector('.chq-copy').addEventListener('click', () => { Promise.resolve(chatSend(true)).catch(e => ui.toast('コピーできませんでした：' + (e && e.message || e), 5000)); });
+    root.querySelector('.chq-pack').addEventListener('click', () => { packCopy(); });
     root.querySelector('.chq-multi').addEventListener('click', () => { multiCopy(); });
     chqPaste.addEventListener('click', () => {
       const t = chqClip ? chqClip() : null;
