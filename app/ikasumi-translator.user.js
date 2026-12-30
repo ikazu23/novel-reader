@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.9.3
+// @version      10.9.4
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -4339,9 +4339,27 @@ ${body}</main></body></html>`;
     return { roots, els, srcs, src, key: tagged('cache2:' + hash(pageLoc() + src)) };
   }
   // 作品メモを更新して返してもらうための指示（自動のメモ更新と同じ書き方）
-  function chatMemoAsk(c, src) {
+  // full：全文を返してもらう（翻訳ページ用。ページが次の話へ渡すため）。ふだんは変わった行だけを書いてもらい、アプリが今のメモに足す
+  const MEMO_TIDY = 4200; // 印のない行がこれより長くなったら、そのときだけ整理を頼む
+  const memoFree = t => String(t || '').split('\n').filter(l => l.trim() && !sheetMark(l));
+  function chatMemoAsk(c, src, full) {
     const old = getSheet();
-    const gl = glossFor(c, src);
+    if (!full) {
+      const tidy = memoFree(old).join('\n').length > Math.max(MEMO_TIDY, GM_getValue('memoTidyLen:' + workKey(), 0) + 800); // 整理したばかりなら、また増えるまで頼まない
+      if (tidy) GM_setValue('memoTidy:' + workKey(), String(old).split('\n').map(sheetKeyOf).filter(Boolean)); // 頼んだときにあった項目（あとで増えた項目は、整理しても残す）
+      return `【チャット用の追加の指示（「出力は訳文のみ」より優先）】\n`
+        + (tidy
+          ? `訳文をすべて書き終えたあと、最後に、上の「人物・用語メモ」が長くなったので整理した全文を「【作品メモの整理】」の行から「【/作品メモの整理】」の行までの間に書く。印（📌・🔒）のある行はアプリが残すので書かない。印のない行は、この話で分かったことを足したうえで、重複や、もう出てこない用語・古い状況をまとめて、全体で3000字以内にする。人物の訳語・性別・一人称・話し方は消さない。前後に説明は付けない。\n`
+          : `訳文をすべて書き終えたあと、最後に、この話で作品メモに足す行・変える行だけを「【作品メモの変更】」の行から「【/作品メモの変更】」の行までの間に書く。変わらない行は書かない（書かなかった行は、アプリがそのまま残す）。何もなければ「なし」とだけ書く。前後に説明は付けない。\n`)
+        + `メモの書き方：\n`
+        + `- 今回の訳文で実際に使った訳し方に合わせる。ただし用語集にある語は、用語集の訳語で書く。\n`
+        + `- 人物は1行に「原語=訳語｜性別｜一人称｜話し方・呼び方・関係」、用語は「原語=訳語｜用語｜短い説明」。原語は上のメモと同じ書き方にする。\n`
+        + (tidy ? '' : `- 今ある行を変えるときは、前の情報を残したまま書き足した1行の全文を書く。話し方・呼び方や、この先の訳に関わることが新しく分かったときだけ変える（あらすじの更新だけのためには変えない）。\n`)
+        + `- 行の頭の「📌」「🔒」は固定の印。📌の行は変えられないので書かない。🔒の行は4つめの欄だけ変えられる。すでにある人物の一人称（3つめの欄）は変えない。\n`
+        + (curLang() === 'ko' ? `- 一人称は原文の言葉ごとに書く（例：나=俺／저=僕）。1つの言葉には訳を1つだけ書く。\n` : '')
+        + `- 話し方は相手（またはグループ）ごとに「敬語／丁寧語／タメ口」とその種類、呼び方を書く。1人1行・120字くらいまで。\n`
+        + `- 登場人物と、この先も繰り返し出そうな固有名詞だけ書く。`;
+    }
     return `【チャット用の追加の指示（「出力は訳文のみ」より優先）】\n`
       + `訳文をすべて書き終えたあと、最後に、この話を読んで更新した作品メモの全文を「【作品メモ】」の行から「【/作品メモ】」の行までの間に書く。メモの前後に説明は付けない。\n`
       + `メモの書き方：\n`
@@ -4353,6 +4371,11 @@ ${body}</main></body></html>`;
       + `- 話し方は相手（またはグループ）ごとに「敬語／丁寧語／タメ口」とその種類、呼び方を書く。1人1行・120字くらいまで。\n`
       + `- 登場人物と繰り返し出る固有名詞だけ、最大50行・全体で5000字以内。既存の項目は矛盾がない限り変えない。\n\n`
       + `【現在の作品メモ（印付き）】\n${old || '（なし）'}`;
+  }
+  // メモは送る文に1回だけ入れる。固定の印が分かるように、印付きのものに差し替える
+  function chatCtx(ctx) {
+    const old = String(getSheet() || '').trim(), sp = sheetPlain(old).trim();
+    return sp && sp !== old ? ctx.replace(sp, () => old) : ctx;
   }
   async function chatSend(copyOnly) {
     if (isKakao()) return kaSend(copyOnly);
@@ -4367,7 +4390,7 @@ ${body}</main></body></html>`;
       if ((got.src.match(/[\u3040-\u30FF]/g) || []).length > got.src.length * 0.1) return ui.toast('この画面は日本語のようです。原文の本（話）を開いてから押してください', 6000);
       const c = cfg();
       const u = buildUser(c, '', '', '', got.srcs.map((t, i) => `[[${i + 1}]] ${t}`).join('\n\n'));
-      text = `${sysNum()}\n\n${u.ctx}${u.msg}\n\n${chatMemoAsk(c, got.src)}`; what = `${got.els.length}段落`;
+      text = `${sysNum()}\n\n${chatCtx(u.ctx)}${u.msg}\n\n${chatMemoAsk(c, got.src)}`; what = `${got.els.length}段落`;
     } finally { back(); }
     return chatShare(text, what, copyOnly);
   }
@@ -4401,20 +4424,73 @@ ${body}</main></body></html>`;
     return true;
   }
   // 貼られた返事を、訳と作品メモに分ける
+  // 作品メモの部分：変更だけ・整理した全文・前のやり方の全文のどれでも読む。整理のときだけ、頭に「#整理」を付けて返す
+  const MEMO_RE = '【\\s*作品メモ(?:の?(変更|整理))?\\s*】([\\s\\S]*?)(【\\s*\\/\\s*作品メモ(?:の?(?:変更|整理))?\\s*】|(?=\\n\\s*\\[\\[)|$)';
+  function memoText(m) { // m：MEMO_RE に合ったもの
+    let x = m[2].trim();
+    if (!/^【/.test(m[3] || '')) x = x.split('\n').slice(0, -1).join('\n'); // 終わりの印がない＝途中で切れたかもしれないので、最後の行は使わない
+    return x && m[1] === '整理' && /^【/.test(m[3] || '') ? '#整理\n' + x : x;
+  }
   function chatSplit(raw) {
     let t = String(raw || '').replace(/^```\w*\s*$/gm, '');
     let memo = '';
-    const mm = t.match(/【\s*作品メモ\s*】([\s\S]*?)(?:【\s*\/\s*作品メモ\s*】|$)/);
-    if (mm) { memo = mm[1].trim(); t = t.slice(0, mm.index); }
+    const mm = t.match(new RegExp(MEMO_RE));
+    if (mm) { memo = memoText(mm); t = t.slice(0, mm.index); }
     return { tr: t, memo };
   }
-  function chatMemoSave(memo, src) {
-    if (!memo) return '・作品メモは返事になかったので前のまま';
-    const old = getSheet();
-    const sheet = cutMemo(keepLocks(old, glossFix(glossFor(cfg(), src), keepPronouns(old, memo))), 6000);
-    if (!sheet) return '';
-    GM_setValue(sheetKey(), sheet);
-    return '・作品メモも更新';
+  // 返事のメモを、今のメモに足す。書かれていない行は消さない。📌の行は変えない。🔒の行は訳語・性別・一人称を守る
+  // onlyNew：先の話の訳がもう入っているとき（今ある行は変えず、新しい項目だけ足す）
+  function memoMerge(old, add, onlyNew) {
+    const lines = String(old || '').split('\n').filter(l => l.trim()), at = new Map();
+    lines.forEach((l, i) => { const k = sheetKeyOf(l); if (k && !at.has(k)) at.set(k, i); });
+    let plus = 0, mod = 0, read = 0;
+    for (const raw of String(add || '').split('\n')) {
+      const ln = sheetStrip(raw.replace(/^\s*(?:[-*・]\s+|\d+[.)]\s+)/, '')).trim(), k = sheetKeyOf(ln);
+      if (!k || k.length > 40 || !/^[^=＝｜|]+[=＝]\s*[^\s｜|]/.test(ln)) continue;
+      read++;
+      if (!at.has(k)) { at.set(k, lines.length); lines.push(ln); plus++; continue; }
+      const i = at.get(k), o = lines[i], mk = sheetMark(o);
+      if (onlyNew || mk === '📌' || k === '地の文') continue;
+      const f = ln.split('｜'), of = sheetStrip(o).trim().split('｜');
+      if (mk) for (let j = 0; j < Math.min(3, of.length); j++) f[j] = of[j];
+      const d = f.slice(3).join('｜').trim(), od = of.slice(3).join('｜').trim();
+      if (od && d.length < od.length * 0.35) continue; // 大事な説明がごっそり短くなった行は、前のまま
+      const nl = mk + f.join('｜');
+      if (nl !== o.trim()) { lines[i] = nl; mod++; }
+    }
+    return { text: lines.join('\n'), plus, mod, read };
+  }
+  let memoSaid = '';
+  const memoHistKey = () => 'memoHist:' + workKey();
+  function chatMemoSave(memo, src, onlyNew) {
+    memoSaid = '';
+    if (!memo) return (memoSaid = '・作品メモは返事になかったので前のまま');
+    const old = getSheet(), fix = t => glossFix(glossFor(cfg(), src), keepPronouns(old, t));
+    const tidy = memo.startsWith('#整理'), body = memo.replace(/^#整理\n?/, '');
+    let next = '', said = '';
+    if (tidy && !onlyNew) {
+      // 整理：印の行と、頼んだあとに増えた項目は残す。減りすぎていたら、整理はせずに足すだけにする
+      const asked = new Set(GM_getValue('memoTidy:' + workKey(), []) || []), nw = memoMerge('', fix(body));
+      const free = memoFree(old);
+      if (asked.size && nw.read >= Math.max(3, free.length * 0.2)) {
+        const keep = String(old).split('\n').filter(l => l.trim() && (sheetMark(l) || sheetKeyOf(l) === '地の文' || !asked.has(sheetKeyOf(l)) || !/｜\s*用語/.test(l))); // 人物は、整理で書かれていなくても消さない
+        next = memoMerge(keep.join('\n'), nw.text).text; said = '・作品メモを整理'; GM_setValue('memoTidyLen:' + workKey(), memoFree(next).join('\n').length);
+      }
+    }
+    if (!next) {
+      const r = memoMerge(old, fix(body), onlyNew);
+      if (!r.plus && !r.mod) return (memoSaid = r.read || /^\s*(?:（|\()?(?:変更)?なし/.test(body) ? '・作品メモは変更なし' : '・作品メモは読めなかったので前のまま');
+      next = r.text; said = `・作品メモに${[r.plus && `${r.plus}行追加`, r.mod && `${r.mod}行更新`].filter(Boolean).join('、')}`;
+    }
+    if (old) { const h = GM_getValue(memoHistKey(), []) || []; h.push({ at: Date.now(), sheet: old }); GM_setValue(memoHistKey(), h.slice(-5)); } // 1つ前に戻せるように
+    GM_setValue(sheetKey(), next);
+    return (memoSaid = said);
+  }
+  function memoUndo() {
+    const h = GM_getValue(memoHistKey(), []) || [], x = h.pop();
+    if (!x) return ui.toast('戻せる作品メモがありません');
+    GM_setValue(sheetKey(), x.sheet); GM_setValue(memoHistKey(), h);
+    ui.toast(`作品メモを1つ前に戻しました（${new Date(x.at).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}に変わる前のもの。あと${h.length}回戻せます）`, 6000);
   }
 
   // ---------- カカオ：画面に出た文しか読めないので、自分でスクロールした分を記録 → 1話分まとめてチャットへ → 貼ると、読み返すときに訳が出る（APIは使わない） ----------
@@ -4504,7 +4580,7 @@ ${body}</main></body></html>`;
     const c = cfg(), u = buildUser(c, '', '', '', srcs.map((t, i) => `[[${i + 1}]] ${t}`).join('\n\n'));
     liveData.chatSrcs = srcs; // 返事の番号と文の対応（あとで開き直して貼っても合うように）
     liveSave();
-    return chatShare(`${sysNum()}\n\n${u.ctx}${u.msg}\n\n${chatMemoAsk(c, srcs.map(stripTags).join('\n\n'))}`, `${srcs.length}文`, copyOnly);
+    return chatShare(`${sysNum()}\n\n${chatCtx(u.ctx)}${u.msg}\n\n${chatMemoAsk(c, srcs.map(stripTags).join('\n\n'))}`, `${srcs.length}文`, copyOnly);
   }
   async function kaTake(raw) {
     kaLoad();
@@ -4596,7 +4672,7 @@ ${body}</main></body></html>`;
           try {
             const u = buildUser(c, '', '', '', srcs.map((t, i) => `[[${i + 1}]] ${t}`).join('\n\n'));
             const sp = sheetPlain(real).trim();
-            if (!ask) { sheetForce = '@@MARKED@@'; ask = chatMemoAsk(c, ''); }
+            if (!ask) { sheetForce = '@@MARKED@@'; ask = chatMemoAsk(c, '', true); }
             return { eid: it.eid, title, n: srcs.length, head: sp ? u.ctx.replace(sp, () => '@@MEMO@@') : u.ctx, body: u.msg };
           } finally { sheetForce = null; tailForce = null; }
         });
@@ -4637,7 +4713,9 @@ ${body}</main></body></html>`;
           const tr = srcs.map((x, i) => (m.has(i + 1) ? clean(m.get(i + 1), x) : null));
           if (!tr.some(Boolean)) return null;
           saveParas(srcs, tr);
-          if (multiNewer(nid, b, ii)) { saveTail(tr.filter(x => x != null).join('\n')); chatMemoSave(memo, srcs.map(stripTags).join('\n\n')); }
+          const newer = multiNewer(nid, b, ii);
+          if (newer) saveTail(tr.filter(x => x != null).join('\n'));
+          if (memo) chatMemoSave(memo, srcs.map(stripTags).join('\n\n'), !newer);
           const ps = new Set();
           els.forEach((el, i) => {
             if (tr[i] == null) return;
@@ -4712,10 +4790,10 @@ ${body}</main></body></html>`;
         const c = cfg(), u = buildUser(c, '', '', '', body);
         const rule = `【まとめて訳すときの決まり（重要）】\n`
           + `- 番号は入力と同じものを付ける。${many ? `${eps.map((e, k) => `${k + 1}話目は ${num(e, 0)}〜${num(e, e.srcs.length - 1)}`).join('、')}。` : `${num(eps[0], 0)}〜${num(eps[0], eps[0].srcs.length - 1)}。`}\n`
-          + (many ? `- 1つの返事の中で、1話目を最後まで訳したら、続けて2話目も最後まで訳す。途中で確認を取らない。後半も前半と同じ丁寧さで、要約・省略をしない。\n- 「[[語り手]] 名前」は話の始めごとに書く。「＝＝」の行は区切りの目印なので、訳文には書かない。\n- 作品メモは、全部の話を訳し終えたあと、最後に1回だけ書く。\n` : '')
-          + (wait.size && !again ? `- このチャットの少し前で前の話を訳していれば、その続きとして訳し、文体・呼称をそろえる。作品メモも、そこで最後に書いたものを元に更新する（下のメモより新しいので優先する）。\n` : '')
+          + (many ? `- 1つの返事の中で、1話目を最後まで訳したら、続けて2話目も最後まで訳す。途中で確認を取らない。後半も前半と同じ丁寧さで、要約・省略をしない。\n- 「[[語り手]] 名前」は話の始めごとに書く。「＝＝」の行は区切りの目印なので、訳文には書かない。\n- 作品メモの部分は、全部の話を訳し終えたあと、最後に1回だけ書く。\n` : '')
+          + (wait.size && !again ? `- このチャットの少し前で前の話を訳していれば、その続きとして訳し、文体・呼称をそろえる。作品メモも、そこで書いた変更を上のメモに足したものとして扱う（同じ変更はもう書かない）。\n` : '')
           + (langForce === 'ko' ? `- カッコと記号は、原文と同じ所に、どの話でも同じ形で使う：“ ”も‘ ’も「」にする（“ ”のセリフの中にある‘ ’だけは『』）。原文の『 』は『 』、「 」は「 」、[ ]は[ ]、【 】は【 】のまま。前の訳文で‘ ’が『』になっていても、この決まりに合わせる。·······や...は……。セリフの終わりの「。」は、原文にあるときだけ付ける。（【追加の指示】に別の決まりがあれば、そちらを優先する）\n` : '');
-        text = `${sysNum()}\n\n${u.ctx}${u.msg}\n\n${rule}\n${chatMemoAsk(c, eps.map(e => e.srcs.map(stripTags).join('\n')).join('\n'))}`;
+        text = `${sysNum()}\n\n${chatCtx(u.ctx)}${u.msg}\n\n${rule}\n${chatMemoAsk(c, eps.map(e => e.srcs.map(stripTags).join('\n')).join('\n'))}`;
       } finally { langForce = ''; markOverride = null; }
       GM_setClipboard(text, 'text');
       slotsPut(st);
@@ -4738,7 +4816,8 @@ ${body}</main></body></html>`;
     if (!onNovel()) { ui.toast('2話コピーの訳は、イカ墨ノベルで貼ってください', 5000); return; }
     // 作品メモは最後のものを使う。話の間の区切りの行は訳に入れない
     let memo = '', t = String(raw).replace(/^```\w*\s*$/gm, '');
-    t = t.replace(/【\s*作品メモ\s*】([\s\S]*?)(?:【\s*\/\s*作品メモ\s*】|(?=\n\s*\[\[)|$)/g, (_, m) => { if (m.trim()) memo = m.trim(); return '\n'; });
+    t = t.replace(new RegExp(MEMO_RE, 'g'), (...m) => { const x = memoText(m); if (x) memo = x.startsWith('#整理') || !memo ? x : memo + '\n' + x; return '\n'; });
+    memoSaid = '';
     t = t.replace(/^\s*＝＝.*$/gm, '').replace(/\n\s*(?:-{3,}|\*{3,}|#{1,4} [^\n]*)\s*(?=\n\s*\[\[|\s*$)/g, '\n');
     const got = slotNums(t);
     if (!got.size) return ui.toast('どの話の訳か分かりませんでした。もう一度「ここから2話コピー」からやり直してください', 6000);
@@ -4763,11 +4842,9 @@ ${body}</main></body></html>`;
     const lack = [...group].sort((a, b) => s.m[a].seq - s.m[b].seq).filter(k => !s.m[k].done).map(k => ({ k, x: s.m[k], miss: got.has(k) ? s.m[k].miss : Array.from({ length: s.m[k].n }, (_, i) => i + 1) }));
     if (lack.length) {
       const ranges = (k, a) => { const r = []; for (const n of a) { const l = r[r.length - 1]; if (l && l[1] === n - 1) l[1] = n; else r.push([n, n]); } return r.map(([p, q]) => (p === q ? `[[${k * 1000 + p}]]` : `[[${k * 1000 + p}]]〜[[${k * 1000 + q}]]`)).join('、'); };
-      const ask = `【続きのお願い】\n訳が途中で抜けています。まだの段落だけを、上の原文から同じ決まり・同じ番号で訳してください。もう訳した段落は書かないでください。\nまだの段落：${lack.map(l => ranges(l.k, l.miss)).join('、')}\n最後に、更新した作品メモの全文を【作品メモ】〜【/作品メモ】で書いてください。`;
+      const ask = `【続きのお願い】\n訳が途中で抜けています。まだの段落だけを、上の原文から同じ決まり・同じ番号で訳してください。もう訳した段落は書かないでください。\nまだの段落：${lack.map(l => ranges(l.k, l.miss)).join('、')}\n最後に、作品メモに足す行・変える行だけを【作品メモの変更】〜【/作品メモの変更】で書いてください（なければ「なし」）。`;
       ui.toastAct(`${ks.length}話分の訳を入れました。抜けている所：${lack.map(l => `${l.x.title.slice(-12)}の${l.miss.length}段落`).join('、')}`, '抜けた所を頼む文をコピー', () => { GM_setClipboard(ask, 'text'); ui.toast('コピーしました。同じチャットに貼って送ってください', 5000); }, 15000);
-    } else if (!memo) ui.toast(`${ks.length}話分の訳を入れました（作品メモは返事になかったので前のまま）`, 6000);
-    else if ((GM_getValue('chatMB:ikasumi:' + s.m[ks[0]].nid, null) || {}).i > s.m[ks[ks.length - 1]].seq) ui.toast(`${ks.length}話分の訳を入れました（作品メモは、先の話の新しいものを残しました）`, 6000);
-    else ui.toast(`${ks.length}話分の訳を入れました（${ks.map(k => s.m[k].title.slice(-12)).join('・')}）・作品メモも更新`, 6000);
+    } else ui.toast(`${ks.length}話分の訳を入れました（${ks.map(k => s.m[k].title.slice(-12)).join('・')}）${memo ? memoSaid : '・作品メモは返事になかったので前のまま'}`, 6000);
     return true;
   }
 
@@ -4849,12 +4926,12 @@ ${body}</main></body></html>`;
     GM_setValue(key, tr);
     saveParas(srcs, tr);
     if (!keepMemo) saveTail(tr.filter(t => t != null).join('\n'));
-    const memoMsg = keepMemo ? '' : chatMemoSave(memo, src);
+    const memoMsg = keepMemo && !memo ? '' : chatMemoSave(memo, src, !!keepMemo);
     markBad(els, tr, srcs);
     try { snapshotEp(); } catch { /* 知らせられなくても、訳は表示されている */ } // すぐイカ墨ノベルに知らせる（原文の下の訳・訳だけの本）
     const miss = els.length - n, bad = tr.filter((t, i) => t != null && needsFix(t, srcs[i])).length;
     if (keepMemo == null && !miss && onNovel()) { const s = slotsGet(); if (slotDone(s, mark().kztlWork, mark().kztlEp)) slotsPut(s); }
-    const two = keepMemo == null && /【\s*\/\s*作品メモ\s*】[\s\S]*\[\[1\]\]/.test(raw); // 1話ずつの返事が2つ続いている
+    const two = keepMemo == null && /【\s*\/\s*作品メモ[^】]*】[\s\S]*\[\[1\]\]/.test(raw); // 1話ずつの返事が2つ続いている
     ui.toast(`チャットの訳を入れました${two ? '。2話分の返事のようです。入れたのは1つ目だけなので、2つ目は、その話を開いて、その部分だけを貼ってください' : ''}（${n}/${els.length}段落${miss ? `・${miss}段落は返事になく原文のまま` : ''}${bad ? `・${bad}段落は崩れていそう` : ''}${memoMsg}）`, 7000);
     return true;
   }
@@ -6059,12 +6136,16 @@ ${body}</main></body></html>`;
         const p2 = mk('p', 'font-size:13px;opacity:.75', '翻訳の指示・作品メモ・用語集・原文をまとめて送る。共有画面でClaudeを選ぶ（共有できないときはコピーされるので、チャットに貼る）。');
         const p3 = mk('p', 'margin-top:18px', '② Claudeの返事を全部コピーして、ここに貼る');
         const ta = mk('textarea', 'display:block;width:100%;box-sizing:border-box;min-height:160px;padding:10px;font:14px/1.6 system-ui,sans-serif;border-radius:10px;border:1px solid var(--line);background:var(--card);color:inherit');
-        ta.className = 'chatin'; ta.placeholder = trUI('[[1]] … で始まる訳と、最後の【作品メモ】まで全部');
+        ta.className = 'chatin'; ta.placeholder = trUI('[[1]] … で始まる訳と、最後の作品メモの所まで全部');
         const b2 = mk('button', 'display:block;width:100%;margin:8px 0 0;padding:12px 14px;font:600 15px/1.5 system-ui,sans-serif', '取り込む（訳を表示して、作品メモも更新）');
         b2.dataset.a = 'chatTake';
         const qk = mk('label', 'display:flex;gap:10px;align-items:center;margin:16px 0 8px;min-height:44px', '');
         const qc = d.createElement('input'); qc.type = 'checkbox'; qc.checked = !!GM_getValue('chatQuick', false); qc.style.cssText = 'width:20px;height:20px;flex:none';
         qc.onchange = () => { GM_setValue('chatQuick', qc.checked); chqSync(); };
+        const hs = (GM_getValue(memoHistKey(), []) || []).length;
+        const mu = mk('button', 'display:block;width:100%;margin:8px 0;padding:10px 14px;font:600 14px/1.5 system-ui,sans-serif', `作品メモを1つ前に戻す（あと${hs}回）`);
+        mu.className = 'memoundo'; mu.hidden = !hs; if (!hs) mu.style.display = 'none';
+        mu.onclick = () => { memoUndo(); const n = (GM_getValue(memoHistKey(), []) || []).length; mu.textContent = `作品メモを1つ前に戻す（あと${n}回）`; if (!n) mu.style.display = 'none'; };
         qk.append(qc, trUI('読む画面にショートカットを出す（コピーと取り込みがすぐできる）'));
         const p4 = mk('p', 'font-size:13px;opacity:.75', '同じチャットで5〜10話くらい続けたら、新しいチャットにすると軽くなる（メモは毎回入るので、流れは途切れない）。');
         if (isKakao()) {
@@ -6075,10 +6156,10 @@ ${body}</main></body></html>`;
           b1.textContent = trUI('② 送る文を作ってClaudeへ'); b1.className = k.n ? 'primary' : '';
           p3.textContent = trUI('③ 同じ話を開いたまま、Claudeの返事を全部コピーして、ここに貼る');
           b2.textContent = trUI('取り込む（スクロールすると訳が出る・作品メモも更新）');
-          text.replaceChildren(p1, q, q2, b1, p2, p3, ta, b2, qk, p4);
+          text.replaceChildren(p1, q, q2, b1, p2, p3, ta, b2, mu, qk, p4);
           return;
         }
-        text.replaceChildren(p1, b1, p2, p3, ta, b2, qk, p4);
+        text.replaceChildren(p1, b1, p2, p3, ta, b2, mu, qk, p4);
       },
       settings,
       render: s => {
