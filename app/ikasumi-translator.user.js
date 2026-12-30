@@ -3,7 +3,7 @@
 // @name:ja      イカ墨翻訳
 // @namespace    ikasumi-novel-tl
 // @author       イカ墨
-// @version      10.9.1
+// @version      10.9.3
 // @description  韓国語・中国語・英語の小説を、ページを開いたまま自然な日本語に翻訳。漫画・ウェブトゥーンの吹き出しも翻訳（WTモード）
 // @match        *://*.ridibooks.com/*
 // @match        *://page.kakao.com/*
@@ -4618,17 +4618,19 @@ ${body}</main></body></html>`;
     if (o && o.b === b && o.i > i) return false;
     GM_setValue(k, { b, i }); return true;
   }
+  let multiNg = new Set();
   async function multiTake(raw, ms) {
     if (!onNovel()) { ui.toast('まとめて訳した訳は、イカ墨ノベルで貼ってください', 5000); return; }
-    let okN = 0, miss = 0, bad = 0, ng = 0;
+    let okN = 0, miss = 0, bad = 0, ng = 0, again = 0;
+    multiNg = new Set(); // 入れられなかった話（何番目か）
     for (let k = 0; k < ms.length; k++) {
       const b = ms[k][1], ii = +ms[k][2], nid = decodeURIComponent(ms[k][3]), eid = decodeURIComponent(ms[k][4]);
       const body = raw.slice(ms[k].index + ms[k][0].length, k + 1 < ms.length ? ms[k + 1].index : undefined);
       const { tr: trText, memo } = chatSplit(body), m = parseNum(trText);
-      if (!m.size) { ng++; continue; }
+      if (!m.size) { ng++; multiNg.add(k); continue; }
       try {
         if (mark().kztlWork === nid && mark().kztlEp === eid && markedBody()) { // 今開いている話：いつもの取り込み（画面にも出す）
-          if (await chatTake(body, !multiNewer(nid, b, ii))) okN++; else ng++;
+          if (await chatTake(body, !multiNewer(nid, b, ii))) { okN++; again = 0; } else { ng++; multiNg.add(k); }
           continue;
         }
         const r = await withEp(nid, eid, ({ els, srcs }) => {
@@ -4647,8 +4649,13 @@ ${body}</main></body></html>`;
           if (items.length) novelPost({ type: 'inapp', v: 1, nid, eid, eng: provName(), items });
           return { miss: tr.filter(x => x == null).length, bad: tr.filter((x, i) => x != null && needsFix(x, srcs[i])).length };
         });
-        if (r) { okN++; miss += r.miss; bad += r.bad; } else ng++;
-      } catch (e) { ng++; console.warn(e); }
+        if (r) { okN++; miss += r.miss; bad += r.bad; } else { ng++; multiNg.add(k); }
+        again = 0;
+      } catch (e) {
+        console.warn(e);
+        if (again < 2) { again++; ui.toast('入れ直しています…', 15000); await new Promise(f => setTimeout(f, 700)); k--; continue; } // ノベルの返事が遅いことがあるので、2回までやり直す
+        again = 0; ng++; multiNg.add(k);
+      }
     }
     ui.toast(okN ? `${okN}話分の訳を入れました${miss ? `・${miss}段落は抜けている` : ''}${bad ? `・${bad}段落は崩れていそう` : ''}${ng ? `・${ng}話は入らなかった` : ''}` : '入れられませんでした。その本がこの端末のイカ墨ノベルにあるか確かめてください', 7000);
     return okN > 0;
@@ -4656,29 +4663,30 @@ ${body}</main></body></html>`;
 
   // ---------- チャット用：2話分を1つの文でコピー → 返事を貼ると、番号でどの話か見分けて入れる（イカ墨ノベルだけ） ----------
   // 段落の番号を話ごとに 1000 番台・2000 番台…と分ける（目印の行をClaudeが書き忘れても、番号だけでどの話か分かる）
-  const PACK_N = 2, PACK_MAX = 26000, SLOT_KEY = 'chatSlots', SLOT_KEEP = 24;
+  const PACK_N = 2, PACK_MAX = 26000, SLOT_KEY = 'chatSlots', SLOT_KEEP = 40;
   const slotsGet = () => { const s = GM_getValue(SLOT_KEY, null); return s && s.m ? s : { seq: 0, m: {} }; };
   const slotsPut = s => { const ks = Object.keys(s.m).sort((a, b) => s.m[b].seq - s.m[a].seq); ks.slice(SLOT_KEEP).forEach(k => delete s.m[k]); GM_setValue(SLOT_KEY, s); };
-  // again：直前にコピーした話をもう一度
-  async function packCopy(again) {
+  const packWaiting = nid => new Set(Object.values(slotsGet().m).filter(x => x.nid === nid && !x.done && Date.now() - x.at < 12 * 3600e3).map(x => x.eid)); // コピーして、まだ訳を貼っていない話
+  // 「ここから2話」はいつも開いている話から（何回押しても同じ話）。next のときだけ、コピー済みで訳を待っている話の次から
+  async function packCopy(next) {
+    const again = !next;
     const nid = mark().kztlWork, eid = mark().kztlEp;
     if (!onNovel() || !nid || !eid) return ui.toast('イカ墨ノベルで話を開いてから押してください');
     if (multiBusy) return;
     multiBusy = true;
     try {
       const st = slotsGet();
-      const mine = Object.values(st.m).filter(x => x.nid === nid);
-      const wait = new Set(mine.filter(x => !x.done && Date.now() - x.at < 12 * 3600e3).map(x => x.eid)); // コピーして、まだ訳を貼っていない話
+      const wait = packWaiting(nid);
       const { list } = await askNovel({ mode: 'list', nid, eid });
-      const eps = []; let size = 0, skip = 0, waited = 0, full = false;
+      const eps = [], waitT = []; let size = 0, skip = 0, waited = 0, full = false;
       for (const it of (list || []).slice(0, 60)) {
         if (eps.length >= PACK_N || full) break;
-        if (again ? !again.includes(it.eid) : wait.has(it.eid)) { if (!again) waited++; continue; }
+        if (!again && wait.has(it.eid)) { waited++; waitT.push(it.title || ''); continue; }
         ui.toast('まとめています…', 8000);
         const r = await withEp(nid, it.eid, ({ srcs, title, book, full: ownFull }) => {
           if (!srcs.length) return null;
           const pm = getParaMap();
-          if (!again && (ownFull || srcs.filter(x => pm[x] != null).length >= srcs.length * 0.9)) return { done: true };
+          if ((ownFull || srcs.filter(x => pm[x] != null).length >= srcs.length * 0.9)) return { done: true };
           return { eid: it.eid, title, book, srcs, lang: curLang() };
         });
         if (!r) continue;
@@ -4688,14 +4696,13 @@ ${body}</main></body></html>`;
         if (eps.length && (size + len > PACK_MAX || r.lang !== eps[0].lang)) { full = true; break; } // 長い話は1話だけにする
         eps.push(r); size += len;
       }
-      const lastG = mine.filter(x => !x.done).reduce((a, x) => Math.max(a, x.grp || 0), 0);
-      const lastIds = mine.filter(x => !x.done && x.grp === lastG).map(x => x.eid);
-      const redo = () => { const s = slotsGet(); eps.forEach(e => { delete s.m[e.slot]; }); slotsPut(s); packCopy(lastIds); };
-      if (!eps.length && waited && lastIds.length) return ui.toastAct('この先の話は、コピー済み（訳を貼るのを待っている話）か、もう訳してあります', '前と同じ話をもう一度コピー', redo, 9000);
+      const wt = waitT.map(x => x.replace(/^\s*Episode\s*/i, '').slice(-16).trim()), waitS = wt.length > 2 ? `${wt[0]} など` : wt.join('・');
+      if (!eps.length && waited) return ui.toast(`この先は、コピー済みで訳を貼るのを待っている話（${waitS}）か、もう訳した話です`, 7000);
       if (!eps.length) return ui.toast(skip ? 'この先の話は、もう訳してあります' : '訳す原文が見つかりません', 6000);
       // 番号の台を決める（1〜89を順に使い回す）
       const grp = st.seq + 1;
-      eps.forEach(e => { st.last = (st.last || 0) % 89 + 1; e.slot = st.last; st.seq++; st.m[e.slot] = { nid, eid: e.eid, title: e.title, n: e.srcs.length, seq: st.seq, grp, at: Date.now() }; });
+      // 同じ話をもう一度コピーしたときは、前と同じ番号を使う（どちらの返事を貼っても入る）
+      eps.forEach(e => { const o = Object.keys(st.m).find(k => { const x = st.m[k]; return !x.done && x.nid === nid && x.eid === e.eid && x.n === e.srcs.length; }); if (o) e.slot = +o; else { st.last = (st.last || 0) % 89 + 1; e.slot = st.last; } st.seq++; st.m[e.slot] = { got: o ? st.m[o].got : undefined, nid, eid: e.eid, title: e.title, n: e.srcs.length, seq: st.seq, grp, at: Date.now() }; });
       const num = (e, i) => `[[${e.slot * 1000 + i + 1}]]`;
       const many = eps.length > 1;
       const body = eps.map((e, k) => (many ? `＝＝ ${k + 1}話目：${e.title} ＝＝\n\n` : '') + e.srcs.map((t, i) => `${num(e, i)} ${t}`).join('\n\n')).join('\n\n');
@@ -4714,8 +4721,8 @@ ${body}</main></body></html>`;
       slotsPut(st);
       const nm = e => e.title.slice(-14);
       const msg = `${eps.length}話分をコピーしました（${eps.map(nm).join('・')}${full && !many ? '。長いので1話だけ' : ''}）`;
-      if (waited && !again && lastIds.length) ui.toastAct(`${msg}。訳を貼っていない${waited}話は飛ばしました`, '前と同じ話をもう一度コピー', redo, 9000);
-      else ui.toast(msg, 6000);
+      ui.toast(waited ? `${msg}。その前の${waited}話（${waitS}）は、訳を貼るのを待っています` : msg, 7000);
+      try { ui.chqWait(); } catch { /* ボタンは次に開いたときに直る */ }
       return true;
     } catch (e) { ui.toast('まとめられませんでした：' + (e && e.message || e), 6000); } finally { multiBusy = false; }
   }
@@ -4725,6 +4732,7 @@ ${body}</main></body></html>`;
     for (const [n, t] of parseNum(raw)) { const k = Math.floor(n / 1000); if (k >= 1 && s.m[k] && n % 1000 >= 1 && n % 1000 <= s.m[k].n) { if (!out.has(k)) out.set(k, new Map()); out.get(k).set(n % 1000, t); } }
     return out;
   }
+  const slotDone = (s, nid, eid) => { let n = 0; Object.values(s.m).forEach(y => { if (!y.done && y.nid === nid && y.eid === eid) { y.done = 1; delete y.got; n++; } }); return n; };
   const slotHit = raw => /\[\[\d{4,5}\]\]/.test(raw.replace(/［/g, '[').replace(/］/g, ']').replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)));
   async function slotTake(raw) {
     if (!onNovel()) { ui.toast('2話コピーの訳は、イカ墨ノベルで貼ってください', 5000); return; }
@@ -4745,7 +4753,11 @@ ${body}</main></body></html>`;
     });
     const ok = await multiTake(out, multiMarks(out));
     if (!ok) return;
+    const bad = ks.filter((k, i) => multiNg.has(i)); // 入らなかった話は「まだ」のままにする
+    bad.forEach(k => { s.m[k].done = 0; });
+    ks.forEach(k => { const x = s.m[k]; if (x.done) slotDone(s, x.nid, x.eid); }); // 同じ話を2回コピーしていたら、もう片方も済みにする
     slotsPut(s);
+    if (bad.length) { ui.toast(`入らなかった話があります：${bad.map(k => s.m[k].title.slice(-14)).join('・')}。同じ訳をもう一度貼ってください（ほかの${ks.length - bad.length}話は入りました）`, 12000); return true; }
     // 同じ返事に入るはずだった話で、抜けている段落
     const group = new Set(ks); ks.forEach(k => { const x = s.m[k]; Object.keys(s.m).forEach(j => { const y = s.m[j]; if (!y.done && y.nid === x.nid && y.grp === x.grp) group.add(+j); }); });
     const lack = [...group].sort((a, b) => s.m[a].seq - s.m[b].seq).filter(k => !s.m[k].done).map(k => ({ k, x: s.m[k], miss: got.has(k) ? s.m[k].miss : Array.from({ length: s.m[k].n }, (_, i) => i + 1) }));
@@ -4804,8 +4816,12 @@ ${body}</main></body></html>`;
       Object.values(st.m).forEach(x => { if (x.nid === p.to.nid && x.eid === p.to.eid && p.m.size >= p.n) { x.done = 1; delete x.got; } });
       out += `【イカ墨訳 q|${st.seq}|${encodeURIComponent(p.to.nid)}|${encodeURIComponent(p.to.eid)}】\n${[...p.m].map(([n, t]) => `[[${n}]] ${t}`).join('\n\n')}\n\n${p.memo ? `【作品メモ】\n${p.memo}\n【/作品メモ】\n` : ''}`;
     });
+    const n0 = JSON.stringify(slotsGet().m);
     if (!await multiTake(out, multiMarks(out))) return;
+    const bad = ok.filter((p, i) => multiNg.has(i));
+    if (bad.length) { const m0 = JSON.parse(n0); Object.keys(st.m).forEach(k => { if (m0[k] && bad.some(p => p.to.nid === m0[k].nid && p.to.eid === m0[k].eid)) st.m[k] = m0[k]; }); }
     slotsPut(st);
+    if (bad.length) { ui.toast(`入らなかった話があります：${bad.map(p => p.to.title.slice(-14)).join('・')}。同じ訳をもう一度貼ってください（ほかの${ok.length - bad.length}話は入りました）`, 12000); return true; }
     ui.toast(`${ok.length}話分の訳を入れました（${ok.map(p => `${p.to.title.slice(-14)}${p.m.size < p.n ? `：${p.n - p.m.size}段落は抜けている` : ''}`).join('・')}）${ng ? `。残りの${ng}話分は、どの話か分からず入れていません` : ''}`, 8000);
     return true;
   }
@@ -4837,6 +4853,7 @@ ${body}</main></body></html>`;
     markBad(els, tr, srcs);
     try { snapshotEp(); } catch { /* 知らせられなくても、訳は表示されている */ } // すぐイカ墨ノベルに知らせる（原文の下の訳・訳だけの本）
     const miss = els.length - n, bad = tr.filter((t, i) => t != null && needsFix(t, srcs[i])).length;
+    if (keepMemo == null && !miss && onNovel()) { const s = slotsGet(); if (slotDone(s, mark().kztlWork, mark().kztlEp)) slotsPut(s); }
     const two = keepMemo == null && /【\s*\/\s*作品メモ\s*】[\s\S]*\[\[1\]\]/.test(raw); // 1話ずつの返事が2つ続いている
     ui.toast(`チャットの訳を入れました${two ? '。2話分の返事のようです。入れたのは1つ目だけなので、2つ目は、その話を開いて、その部分だけを貼ってください' : ''}（${n}/${els.length}段落${miss ? `・${miss}段落は返事になく原文のまま` : ''}${bad ? `・${bad}段落は崩れていそう` : ''}${memoMsg}）`, 7000);
     return true;
@@ -5265,9 +5282,13 @@ ${body}</main></body></html>`;
       .chq button { min-height: 44px; font: 600 14px/1.2 system-ui, sans-serif; cursor: pointer; }
       .chq-tab { border: 0; border-radius: 0 14px 14px 0; padding: 0 12px 0 10px; color: #fff; background: rgba(47,127,128,.82); box-shadow: 0 2px 8px rgba(0,0,0,.2); touch-action: none; user-select: none; -webkit-user-select: none; }
       .chq-box { box-sizing: border-box; width: min(300px, calc(100vw - 24px)); margin-left: 8px; padding: 10px; border-radius: 14px; background: #fff; color: #1d2423; border: 1px solid #cfdada; box-shadow: 0 6px 24px rgba(0,0,0,.25); display: grid; gap: 8px; }
-      .chq-copy, .chq-pack, .chq-multi { border: 0; border-radius: 10px; color: #fff; background: #2f7f80; }
+      .chq-copy, .chq-pack, .chq-next, .chq-multi { border: 0; border-radius: 10px; color: #fff; background: #2f7f80; }
       .chq-paste { border: 0; border-radius: 10px; color: #fff; background: #2f7f80; }
-      .chq .chq-multi { color: #1f5c5d; background: #d9ecec; }
+      .chq .chq-multi, .chq .chq-next { color: #1f5c5d; background: #d9ecec; }
+      .chq .chq-copy:hover, .chq .chq-pack:hover, .chq .chq-paste:hover { background: #2f7f80; }
+      .chq .chq-tab:hover { background: rgba(47,127,128,.82); }
+      .chq .chq-multi:hover, .chq .chq-next:hover { background: #d9ecec; }
+      .chq .chq-copy:active, .chq .chq-pack:active, .chq .chq-paste:active { background: #266a6b; }
       .chq-in { box-sizing: border-box; width: 100%; min-height: 60px; padding: 10px; border: 1px dashed #2f7f80; border-radius: 10px; font: 16px/1.4 system-ui, sans-serif; color: #1d2423; background: #f4f9f9; resize: none; }
       .chq-x { border: 0; background: transparent; color: #55706f; }
       .dock { --ac: #5465e8; --ac2: #3b4bd0; --on: #12a58a; --on2: #0b8a73;
@@ -5543,6 +5564,7 @@ ${body}</main></body></html>`;
       <div class="chq-box" hidden>
         <button class="chq-copy">この話をコピー</button>
         <button class="chq-pack" hidden>ここから2話コピー</button>
+        <button class="chq-next" hidden>その次の2話コピー</button>
         <button class="chq-paste" hidden>訳を貼り付ける</button>
         <textarea class="chq-in" rows="2" placeholder="訳をここに貼る（自動で入る）" aria-label="訳をここに貼る"></textarea>
         <button class="chq-multi" hidden>10話コピー（翻訳ページ用）</button>
@@ -5577,7 +5599,9 @@ ${body}</main></body></html>`;
     const chqPaste = root.querySelector('.chq-paste');
     const chqField = v => { chqIn.hidden = !v; chqPaste.hidden = v; };
     chqField(!chqClip);
-    const chqOpen = v => { chqBox.hidden = !v; chqTab.hidden = v; chqTab.setAttribute('aria-expanded', String(v)); };
+    // 「その次の2話」は、開いている話から先に、コピー済みで訳を待っている話があるときだけ出す
+    const chqWait = () => { let on = false; try { const d = mark(); on = onNovel() && !!d.kztlEp && packWaiting(d.kztlWork).has(d.kztlEp); } catch { /* 出さない */ } root.querySelector('.chq-next').hidden = !on; };
+    const chqOpen = v => { if (v) chqWait(); chqBox.hidden = !v; chqTab.hidden = v; chqTab.setAttribute('aria-expanded', String(v)); };
     const chqSync = () => {
       let on = false;
       try {
@@ -5607,6 +5631,7 @@ ${body}</main></body></html>`;
     root.querySelector('.chq-x').addEventListener('click', () => chqOpen(false));
     root.querySelector('.chq-copy').addEventListener('click', () => { Promise.resolve(chatSend(true)).catch(e => ui.toast('コピーできませんでした：' + (e && e.message || e), 5000)); });
     root.querySelector('.chq-pack').addEventListener('click', () => { packCopy(); });
+    root.querySelector('.chq-next').addEventListener('click', () => { packCopy(true); });
     root.querySelector('.chq-multi').addEventListener('click', () => { multiCopy(); });
     chqPaste.addEventListener('click', () => {
       const t = chqClip ? chqClip() : null;
@@ -5978,6 +6003,7 @@ ${body}</main></body></html>`;
         if (hideMs) toastTimer = setTimeout(() => { toastEl.hidden = true; }, hideMs);
       },
       // ボタン付きのお知らせ（ボタンだけ押せる。ほかはいつも通り下に届く）
+      chqWait: () => chqWait(),
       toastAct: (m, label, fn, hideMs) => {
         ui.toast(m, hideMs || 10000);
         const b = document.createElement('button');
